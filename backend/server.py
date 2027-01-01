@@ -71160,12 +71160,18 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         from lib import plan_stacks as _stacks
         if progress is not None:
             progress.server_stage("stacks")
+        door_in = ((summary["tracks"].get("filed") or {}).get("door") or {}).get("inches")
         try:
-            door_in = ((summary["tracks"].get("filed") or {}).get("door") or {}).get("inches")
             got = await asyncio.to_thread(_stacks.run_stacks, by_track, shown(), None, door_in,
                                           **({"tick": progress.substep("stacks")}
                                              if progress is not None else {}))
             stacks = got["rows"] + [_stacks.crosscheck_row(got)]
+            # A DROP THAT ENDS AT ITS FIXTURE goes through no slab: one answer for the clash check, the takeoff, the 3D and the sleeves (lib.plan_drops)
+            try:
+                from lib import plan_drops as _drops
+                stacks = await asyncio.to_thread(_drops.stamp, stacks, *_drops.sheets_of(by_track, shown()))
+            except Exception as e:
+                logger.exception("the drops of %s were not told from the risers: %r", pid, e)
         except Exception as e:
             logger.exception("plan stacks %s failed: %r", pid, e)
             stacks = [_stacks.unavailable(e, datetime.now(timezone.utc))]
@@ -71351,7 +71357,20 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             progress.server_stage("sleeves")
         try:
             _t_slv = _time.monotonic()
-            slv_run = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read), open_page, tmp, look=look_at, saw=saw)
+            # A SHEET THAT DRAWS THE PLANS OF SEVERAL FLOORS, as the plans it draws (lib.plan_sheet_split): for the sleeve drawing alone. The clash check, the
+            # takeoff and the 3D lay such a sheet on no floor, and say so. A failure leaves the sheet whole, and the sleeve drawing says the same.
+            split = None
+            try:
+                from lib import plan_sheet_split as _split
+                pieces = await asyncio.to_thread(_split.split, [p for _t, ps in by_track for p in ps], shown(), {str((r.get("a_sheet") or {}).get("page_id")) for r in clash_input})
+                if pieces:
+                    split_rows, again = await asyncio.to_thread(_split.stack_rows, by_track, pieces, shown(), door_inches=door_in)
+                    from lib import plan_drops as _drops
+                    split_rows = await asyncio.to_thread(_drops.stamp, split_rows, *_drops.sheets_of(by_track, shown()))
+                    split = {"pieces": pieces, "rows": split_rows, "again": again}
+            except Exception as e:
+                logger.exception("the plans of the sheets with several floors of %s were not read: %r", pid, e)
+            slv_run = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read, split), open_page, tmp, look=look_at, saw=saw)
             sleeve_docs, run_lines, lines_failed = slv_run["docs"], list(slv_run.get("lines") or ()), bool(slv_run.get("lines_failed"))
             opened.update(slv_run.get("opened") or ())              # what its own process opened (_pages_used)
             unfetched.update(slv_run.get("unfetched") or ())
@@ -97742,11 +97761,13 @@ async def _riser_inputs(project_id: str) -> Dict[str, Any]:
         run = max(rows, key=lambda r: str(r.get("created_at") or "")).get("run") if rows else None
         docs = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": _slv.R_INPUT, "run": run}, {"track": 1, "data": 1}).to_list(50) if rows else []
 
+        told = (await _drops_told(pid))[0] if docs else {}          # what the finished sleeve drawing says of the pipes marked DROP, with a person's answer
+
         def read_all() -> Dict[str, Any]:
             out = {}
             for d in docs:
                 held = _slv.unpack(d["data"])
-                out[str(d.get("track") or "filed")] = _pipes.read(held, held.get("plumbing") or [])
+                out[str(d.get("track") or "filed")] = _pipes.read(held, held.get("plumbing") or [], told.get(str(d.get("track") or "filed")))
             return out
         return await asyncio.to_thread(read_all) if docs else {}
     except Exception as e:
@@ -97927,6 +97948,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     plan_set_questions (answers shape the pages)        hash of every question row of the project
     people's answers (lib.plan_answers, the registry)   hash of every answer document, whole
     projects.plan_settings                              hash of the value
+    the pipes marked DROP, as the sleeve drawing has them with a person's answer       _drops_told
     the code that builds it                             _code_sha()
 
     plan_reading_files (what the counts were made from) and, for a reading older than it, when that reading ran
@@ -97968,12 +97990,12 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         reading_mark(),
         db[_psq.COLLECTION].find(by_project).to_list(2000),
         db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
-        _coll_mark(SLEEVES, {**by_project, "record_type": SLEEVE_INPUT}),
+        _coll_mark(SLEEVES, {**by_project, "record_type": SLEEVE_INPUT}), _drops_now(pid),
         *(_coll_mark(c, by_project) for c in colls),
         *(answers(c) for c in ANSWER_COLLECTIONS))
-    drawings, reading, questions, project, sleeves = asked[:5]
-    marks = {**dict(zip(colls, asked[5:5 + len(colls)])), SLEEVES: sleeves}
-    spots = [d for got in asked[5 + len(colls):] for d in got]
+    drawings, reading, questions, project, sleeves, (_told, drops, _coming) = asked[:6]
+    marks = {**dict(zip(colls, asked[6:6 + len(colls)])), SLEEVES: sleeves}
+    spots = [d for got in asked[6 + len(colls):] for d in got]
     return await asyncio.to_thread(lambda: _tc.digest(
         marks,
         drawings,
@@ -97981,6 +98003,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         sorted(_tc.digest(q) for q in questions),
         sorted(_tc.digest(q) for q in spots),
         (project or {}).get("plan_settings"),
+        drops,
         _code_sha()))
 
 
@@ -98009,6 +98032,9 @@ async def _takeoff_summary_build(project_id: str) -> dict:
     source = await asyncio.to_thread(_pick.source, takeoff)
     out = await asyncio.to_thread(lambda: _pl.summary(source.plain, progress))
     out[_BLOCKERS_KEY], out[_SOURCE_KEY] = _blockers_of(takeoff), source
+    if (await _drops_told(str(project_id)))[2]:
+        from lib import plan_drops_told as _td
+        out["being_updated"] = _td.COMING
     walls_line = await _wall_confirm_progress(project_id)
     if walls_line:
         out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
@@ -98274,7 +98300,8 @@ async def _model3d_risers(pid: str, light: bool = False) -> Tuple[List[dict], Di
     rows = await db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_RISERS},
                                           {"track": 1, "of": 1, "made_by": 1, "placed": 1, "failed": 1, "tries": 1, "tries_of": 1, "release": 1, "created_at": 1} if light else {"embedding": 0}).to_list(50)
     rows = sorted((r for r in rows if r.get("made_by") == _lines.RISERS_VERSION), key=lambda r: str(r.get("created_at") or ""))      # (another version's are that one's)
-    person = await db[_slv.ANSWERS].find_one({"project_id": pid}, {"added": 1})          # the risers people placed: rows made before they were are made again
+    # the risers people placed, and what they said of pipes marked DROP: rows made before that are made again
+    person = await db[_slv.ANSWERS].find_one({"project_id": pid}, {"added": 1, "answers": 1})
     hold = [r for r in {str(r.get("track")): r for r in rows}.values() if str(r.get("of")) == str((newest.get(str(r.get("track"))) or {}).get("_id"))
             and r.get("placed") == _lines.placed_mark(person, str(r.get("track")))]
     have = {str(r.get("track")): r for r in hold}
@@ -98287,6 +98314,29 @@ async def _model3d_risers(pid: str, light: bool = False) -> Tuple[List[dict], Di
     return hold, {t: state(t) for t in sorted({"filed", "post_co", *newest}) if t not in have or have[t].get("failed")}
 
 
+async def _drops_told(pid: str) -> "tuple[dict, str, bool]":
+    """({track: lib.plan_drops_told.Told}, what they are known again by, whether an answer is not in them yet): what the sleeve drawing says today of the pipes marked
+    DROP, for the takeoff and the clash list. The 3D reads the same rows."""
+    from lib import plan_drops_told as _td, plan_model3d as _m3, plan_model3d_systems as _lines, plan_sleeve_store as _slv
+    hold, why = await _model3d_risers(pid, light=True)
+    good = [r["_id"] for r in hold if not r.get("failed")]
+    rows = await db[_m3.COLLECTION].find({"_id": {"$in": good}}, {"track": 1, "floors.page_id": 1, "floors.floor": 1, "floors.drops": 1}).to_list(50) if good else []
+    told = {str(r.get("track")): _td.Told(r.get("floors")) for r in rows}
+    coming = False
+    if _lines.RISERS_COMING in why.values():
+        person = await db[_slv.ANSWERS].find_one({"project_id": pid}, {"answers": 1, "drops_changed": 1}) or {}
+        coming = bool(person.get("drops_changed")) or any(_td.mark(person, t) for t, w in why.items() if w == _lines.RISERS_COMING)
+    return told, _td.known_by(told, coming), coming
+
+
+async def _drops_now(pid: str) -> "tuple[dict, str, bool]":
+    """_drops_told, for somebody who opens a screen: what is not in it yet is worked into it now."""
+    got = await _drops_told(pid)
+    if got[2] and pid not in _MODEL3D_SOON:
+        _model3d_soon(pid)
+    return got
+
+
 async def _model3d_make_risers(pid: str) -> bool:
     """Take the ducts, sprinkler and plumbing risers out of the kept sleeve drawing for the 3D and keep them, for each set whose rows do not hold. The floors of
     that drawing take seconds to work out, once for each reading: it is done before the building is made (_model3d_whole), which is made ahead.
@@ -98294,14 +98344,15 @@ async def _model3d_make_risers(pid: str) -> bool:
     from lib import plan_model3d as _m3, plan_model3d_systems as _lines, plan_sleeve_store as _slv
     hold, why = await _model3d_risers(pid, light=True)
     now, had = datetime.now(timezone.utc), {str(r.get("track")): r for r in hold}
-    person = {"added": ((await db[_slv.ANSWERS].find_one({"project_id": pid}, {"added": 1})) or {}).get("added") or []}
+    from lib import plan_drops_told as _td, plan_floor_names as _fn
+    person = _td.alone(await db[_slv.ANSWERS].find_one({"project_id": pid}, {"added": 1, "answers": 1}))
     made = False
     for track in (t for t, w in why.items() if w == _lines.RISERS_COMING or t in had and _lines.try_again(had[t], _code_sha(), now)):
         row = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_INPUT, "track": track}, sort=[("created_at", -1)])
         if not row:
             continue
         try:
-            floors, failed = await asyncio.to_thread(lambda: _lines.risers_of(_slv.floors(_slv.unpack(row["data"]), _slv.of_set(person, track)))), False
+            floors, failed = await asyncio.to_thread(lambda: _lines.risers_of(_slv.floors(_slv.unpack(row["data"]), _slv.of_set(_fn.person_now(person, track, row.get("floor_names")), track)))), False
         except Exception as e:              # kept as failed, or every open would try again at once and promise them "in a minute"
             logger.warning("the risers of %s (%s) were not placed for the 3D: %r", pid, track, e)
             floors, failed = [], True
@@ -98492,17 +98543,18 @@ async def _model3d_fingerprint(project_id: str) -> str:
     from lib.plan_sleeve_store import COLLECTION as SLEEVES, R_INPUT
     from lib.plan_wall_confirm import COLLECTION as WALL_ANSWERS
     from lib.plan_sleeve_store import ANSWERS as SLEEVE_ANSWERS
+    from lib import plan_drops_told as _td
     drawings, project, settings, walls_said, layers_said, slabs_said, sleeves, placed, lost, *found = await asyncio.gather(
         _files_and_pages_mark(pid, _LIVE_FILE_FIELDS, _MODEL_PAGE_FIELDS),
         db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
         db["plan_settings"].find(by_project).to_list(100),
         db[WALL_ANSWERS].find(by_project).to_list(10000), db[LAYER_ANSWERS].find(by_project).to_list(10000),
         db[SLAB_ANSWERS].find({"project_id": pid, "kind": FLOORS_KIND}).to_list(100), _coll_mark(SLEEVES, {"project_id": pid, "record_type": R_INPUT}),
-        db[SLEEVE_ANSWERS].find_one(by_project, {"added": 1}),
+        db[SLEEVE_ANSWERS].find_one(by_project, {"added": 1, "answers": 1}),
         db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_RISERS, "failed": True}, {"track": 1, "failed": 1, "tries": 1, "tries_of": 1, "release": 1}).to_list(50),
         *(_coll_mark(c, dict(by_project, failed={"$ne": True}) if c == _m3.COLLECTION else by_project) for c in colls))
     return _tc.digest(dict(zip(colls, found)), drawings, (project or {}).get("plan_settings"), settings, sorted(_tc.digest(a.get("floors")) for a in slabs_said), sleeves,
-                      [_tc.digest(r) for r in (placed or {}).get("added") or () if not r.get("removed")],
+                      [_tc.digest(r) for r in (placed or {}).get("added") or () if not r.get("removed")] + [_tc.digest(a) for a in _td.alone(placed)["answers"]],
                       sorted(_tc.digest(a) for a in walls_said), sorted(_tc.digest(a) for a in layers_said),
                       _ps.enabled(), _code_sha(), *([sorted({(str(r.get("track")), _lines.given_up(r, _code_sha())) for r in lost})] if lost else []))
 
@@ -98994,11 +99046,14 @@ _CLASH_LISTS: "OrderedDict[tuple, dict]" = OrderedDict()
 _CLASH_BUILDS: Dict[tuple, Any] = {}
 
 
-def _clash_list(rows: List[dict]) -> dict:
-    """IN A THREAD: {"payload", "by_id" (every item, place and unread place)} of one project's stored rows."""
-    from lib import plan_clash as _clash
+def _clash_list(rows: List[dict], told: Optional[dict] = None, coming: bool = False) -> dict:
+    """IN A THREAD: {"payload", "by_id" (every item, place and unread place)} of one project's stored rows, with what the sleeve drawing says today of the
+    pipes marked DROP (`told`, `coming`: _drops_told)."""
+    from lib import plan_clash as _clash, plan_drops_told as _td
     from lib.question_links import link_id as _link_id
-    payload = _clash.route_payload(rows)
+    payload = _clash.route_payload(_td.clash_rows(rows, told or {}))
+    if coming and payload.get("status") == "ready":
+        payload["being_updated"] = _td.COMING
     lines = payload.get("items") or []
     by_id: Dict[str, dict] = {}
     for i in payload.get("inconsistencies") or []:                                      # the same name as in the list
@@ -99020,7 +99075,8 @@ async def _clash_stored(project_id: str) -> dict:
     from lib import plan_clash as _clash
     pid = str(project_id)
     ids = [r.get("_id") for r in await db[_clash.COLLECTION].find({"project_id": pid}, {"_id": 1}).to_list(20000)]
-    key = (pid, hash(frozenset(str(i) for i in ids)), len(ids)) if ids and None not in ids else None
+    told, mark, coming = await _drops_now(pid) if ids else ({}, "", False)
+    key = (pid, hash(frozenset(str(i) for i in ids)), len(ids), mark) if ids and None not in ids else None
     if key in _CLASH_LISTS:
         _CLASH_LISTS.move_to_end(key)
         return _CLASH_LISTS[key]
@@ -99028,7 +99084,7 @@ async def _clash_stored(project_id: str) -> dict:
     async def build():
         rows = await db[_clash.COLLECTION].find({"project_id": pid}, {"created_at": 0}).to_list(20000)
         same = key is not None and {str(r.get("_id")) for r in rows} == {str(i) for i in ids}
-        got = await asyncio.to_thread(_clash_list, [{k: v for k, v in r.items() if k != "_id"} for r in rows])
+        got = await asyncio.to_thread(_clash_list, [{k: v for k, v in r.items() if k != "_id"} for r in rows], told, coming)
         if same:                                    # rows written in between belong to the next request's key
             for old in [k for k in _CLASH_LISTS if k[0] == pid]:
                 _CLASH_LISTS.pop(old, None)
@@ -99447,6 +99503,7 @@ class SleeveAnswerBody(BaseModel):
     id: str = Field(max_length=80)
     value: Union[None, str, List[str]] = None
     shown: Optional[str] = Field(None, max_length=40)      # what the question showed when it was answered (lib.plan_sleeve_said.shown)
+    looked: Optional[List[str]] = None                     # of the pipes marked DROP: the ids of those whose picture was on the screen
 
 
 async def _sleeve_arch_read(pid: str) -> str:
@@ -99522,7 +99579,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     pid = str(project_id)
     rows = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": {"$in": [_slv.R_INPUT, _slv.R_FAILED]}},
-                                          {"record_type": 1, "track": 1, "run": 1, "created_at": 1, "floor_names": 1}).to_list(50)
+                                          {"record_type": 1, "track": 1, "run": 1, "created_at": 1, "floor_names": 1, "version": 1}).to_list(50)
     held = sorted((r for r in rows if r.get("record_type") == _slv.R_INPUT), key=lambda r: str(r.get("created_at") or ""), reverse=True)
     held = [r for r in held if r.get("run") == held[0].get("run")]
     if not held:
@@ -99540,7 +99597,8 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
     key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"], await _sleeve_arch_read(pid), json.dumps(electric := await _sleeve_electric(pid)))
     choice = _spread.chosen(person, track, run)          # a person asked for the suggested spread; without that the places are the plans' own
-    out = {"status": "ready", "person": person, "floor_names": named, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
+    before = any(int(r.get("version") or 0) < _slv.VERSION for r in held if str(r.get("track") or "filed") == track)
+    out = {"status": "ready", "read_before": before, "person": person, "floor_names": named, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
            "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
     async with _sleeve_turn(pid, lambda: key in _SLEEVE_FLOORS):
         if key not in _SLEEVE_FLOORS:
@@ -99664,6 +99722,7 @@ async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, ask: b
         return {"status": got["status"], "floors": [], "sets": []}
     out = _slv.list_payload(got["docs"], got["person"], sets=got["sets"], track=got["track"], made_at=got["made_at"], date=got["meta"]["date"], unnamed=got["unnamed"])
     out["last_reading_failed"], out["own"], out["spread"] = got["failed_since"], own, got["spread_said"]
+    out["read_again"] = _slv.READ_AGAIN if got["read_before"] else None
     return out
 
 
@@ -99725,7 +99784,7 @@ async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody,
         now = held(d)
         if now != seen and body.value is not None and not (now and me and now.get("by_id") == me):
             raise _slv.TakenError(_slv.first_words(now))
-        new = _slv.with_answer_of_set(d, got["track"], q, body.id, body.value, by, at, str(doc["floor"]["key"]), {"by_id": me, "shown": body.shown})
+        new = _slv.with_answer_of_set(d, got["track"], q, body.id, body.value, by, at, str(doc["floor"]["key"]), {"by_id": me, "shown": body.shown}, body.looked or [])
         return _fn.stamped(new, got["track"], got["floor_names"])
     from lib import plan_floor_names as _fn         # what was said under an older key of a floor is stored under today's with this answer
     return await _sleeve_person(project_id, change, current_user, lambda d: [(a["value"], a.get("by_id"), a.get("shown")) for a in [held(d)] if a],
@@ -99848,7 +99907,7 @@ async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_S
     """A person's rule or answer stored with who and when. `part(document)`: the one thing that is changed, the rule or an answer. What is already as this
     person wants it is done. Another change that landed in between is no reason to refuse this one, which is made again on top of it, unless it changed
     the same thing: then the second person is told, and nothing is lost."""
-    from lib import plan_sleeve_store as _slv
+    from lib import plan_drops_told as _td, plan_sleeve_store as _slv
     from pymongo.errors import DuplicateKeyError
     pid, who, before = str(project_id), _signed_name(user), _NOT_SEEN
     for n in range(_SLEEVE_TRIES):
@@ -99869,14 +99928,16 @@ async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_S
         if is_now and part(new) == is_now and want is _NOT_SEEN:            # the same answer by the same person from the same screen
             return {"ok": True, "changed_at": held.get("changed_at")}
         new["project_id"] = pid
+        if _td.alone(new)["answers"] != _td.alone(old)["answers"]:
+            new["drops_changed"] = True                                     # from here on the other screens say that an answer is still being worked in (_drops_told)
         try:
             if old is None:
                 await db[_slv.ANSWERS].insert_one(dict(new, _id=f"sleeves:{pid}"))
-                if new.get("added"):
+                if new.get("added") or _td.alone(new)["answers"]:
                     _model3d_soon(pid)
                 return {"ok": True, "changed_at": new["changed_at"]}
             if (await db[_slv.ANSWERS].update_one({"_id": old["_id"], "changed_at": old.get("changed_at")}, {"$set": new})).matched_count:
-                if (new.get("added") or []) != (old.get("added") or []):          # a riser placed, moved or taken out stands so in the 3D too
+                if _td.alone(new) != _td.alone(old):          # a riser placed, moved or taken out, and a pipe marked DROP that ends or goes on, stands so in the 3D, the takeoff and the clash list too
                     _model3d_soon(pid)
                 return {"ok": True, "changed_at": new["changed_at"]}
         except DuplicateKeyError:
@@ -99916,7 +99977,7 @@ async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = Non
     from lib import plan_sleeve_store as _slv
     from lib import plan_place_answers as _pa
     got, doc = await _sleeve_floor(project_id, floor, set)
-    out, lines = _slv.floor_payload(doc, got["person"]), _pa.decide_lines(doc, got["track"])
+    out, lines = _slv.floor_payload(doc, got["person"], got["docs"]), _pa.decide_lines(doc, got["track"])
     key, names = doc["floor"]["key"], got["floor_names"]
     beside = await _place_said(str(project_id), _pa.floor_list(got["track"], key), lines, current_user, _pa.lists_of_floor(got["track"], key) if names else None,
                                lambda ds: _pa.of_today(ds, doc, got["track"], names))
@@ -99944,23 +100005,60 @@ async def _sleeve_with_said(got: dict, docs: List[dict]) -> List[dict]:
     return [_pa.with_said(d, got["track"], held, "", datetime.now(timezone.utc), got["floor_names"]) for d in docs]
 
 
+#: (file, page) -> the words of a sheet whose pictures are being looked at
+_LOOK_WORDS: "OrderedDict[tuple, list]" = OrderedDict()
+
+
+async def _sleeve_look(pid: str, pages: List[dict], page: int, wide: int) -> dict:
+    """One picture of a question about places: the piece of the drawing itself, opened as the other questions' pictures are."""
+    from lib import plan_sheet_split as _split, plan_sleeve_looks as _looks, plan_sleeve_sheet as _sheet
+    if page > len(pages):
+        raise HTTPException(status_code=404, detail="There is nothing to show for this question")
+    k = pages[page - 1]
+    tracks, files = await _glyph_pages(pid)
+    row = next((p for _t, ps in tracks for p in ps if str(p["_id"]) == _split.real(k["page_id"])), None)
+    if row is None:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    try:
+        path = await _spot_pdf(files, row["file_id"], row.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    from lib.plan_page import open_page as _open_page
+
+    def _render():
+        at = (path, int(row["page_number"]))
+        pg = _open_page(*at)
+        try:
+            if k["note"] and at not in _LOOK_WORDS:            # the next pictures of the sheet do not read them again
+                _lru_put(_LOOK_WORDS, at, list(pg.directed_word_boxes), 8)
+            return _looks.render(pg, k, wide, _LOOK_WORDS.get(at))
+        finally:
+            pg.close()
+    png, w, h = await asyncio.to_thread(_render)
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h, "pages": len(pages), "title": ", ".join(str(t) for t in (k["sheet"], k["label"]) if t), "draft": _sheet.DRAFT}
+
+
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|riser|beside|decide)$"), page: int = Query(1, ge=1, le=40),
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|drops|riser|beside|decide)$"), page: int = Query(1, ge=1),
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user), line: str = ""):
-    """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
-    `yes_no`), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the drawing itself round the places one question
+    (`line`: its id) asks about (`ends`, `yes_no`, `drops`: one of its `page`s, as the floor's list names them), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
     if view not in ("plan", "sheet", "decide"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
         doc = _spread.as_drawn(doc)
-    ck = got["key"] + (floor, view, page if view == "sheet" else 1, large) + ((line,) if view == "decide" else ())
+    ck = got["key"] + (floor, view, page if view in ("sheet", "drops", "ends", "yes_no") else 1, large) + ((line,) if view in ("decide", "drops", "ends", "yes_no") else ())
     if ck in _SLEEVE_PICTURES:
         _SLEEVE_PICTURES.move_to_end(ck)
         return _SLEEVE_PICTURES[ck]
     wide = 4200 if large else 1600
-    if view in ("ends", "yes_no"):
+    if view in ("ends", "yes_no", "drops") and (line or view == "drops"):
+        out = await _sleeve_look(str(project_id), _slv.pages_of([_spread.as_drawn(d) for d in got["docs"]], doc, view, line), page, 2400 if large else 1100)
+        _lru_put(_SLEEVE_PICTURES, ck, out, 48)
+        return out
+    if view in ("ends", "yes_no"):                                     # (an installed app from before the questions showed the drawing itself)
         places = _slv.places_of(doc, view)
         if not places:
             raise HTTPException(status_code=404, detail="There is nothing to show for this question")
@@ -100030,7 +100128,8 @@ async def get_sleeve_dxf(project_id: str, floor: str, set: Optional[str] = None,
     """The floor for a CAD program: grid lines, sleeves, tags and dimensions on their own layers, one unit to the inch."""
     from lib import plan_sleeve_dxf as _dxf
     got, doc = await _sleeve_floor(project_id, floor, set)
-    return _sleeve_file(await asyncio.to_thread(_dxf.dxf, doc, got["meta"]), "application/dxf", got, doc["floor"]["label"], "dxf")
+    under = await _sleeve_under(got, doc)
+    return _sleeve_file(await asyncio.to_thread(_dxf.dxf, doc, got["meta"], under), "application/dxf", got, doc["floor"]["label"], "dxf")
 
 
 class PlanSettingsBody(BaseModel):

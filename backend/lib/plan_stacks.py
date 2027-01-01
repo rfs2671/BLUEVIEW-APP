@@ -81,6 +81,7 @@ from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_parts as PARTS
+from lib import plan_riser_tags as RT
 from lib import plan_sheet_kind as _KIND
 from lib.plan_lineup import scale_of
 from lib.plan_text import sheet_letters
@@ -1363,6 +1364,22 @@ def is_dash(char, height: float) -> bool:
     return abs(y1 - y0) <= 0.05 * height and 0 < abs(x1 - x0) < height
 
 
+#: the line along the foot of a stroked 2: this near the bottom of the figure, and this much of its width
+FOOT_AT, FOOT_WIDE = 0.06, 0.6
+
+
+def is_two(char) -> bool:
+    """Whether a figure stands on a line drawn along its foot that a slanted stroke comes down to at its left end: a 2, never a 7, which ends in a point. In
+    thin stroked lettering the OCR reads the one as the other in most renderings."""
+    x0, y0, x1, y1 = _box(char)
+    w, h = x1 - x0, y1 - y0
+    if w <= 0 or h <= 0:
+        return False
+    legs = [(p, q) for pl in char for a, b in zip(pl, pl[1:]) for p, q in ((a, b), (b, a))]
+    feet = [p for p, q in legs if q[0] - p[0] >= FOOT_WIDE * w and max(y1 - p[1], y1 - q[1]) <= FOOT_AT * h and p[0] - x0 <= 0.2 * w]
+    return any(math.dist(p, f) <= 0.05 * h and p[1] - q[1] >= 0.2 * h and q[0] - p[0] >= 0.2 * w for f in feet for p, q in legs)
+
+
 def _layout(top, bottom_chars, h):
     """Where each glyph goes on the composed line: the top half, then each
     character of the bottom half, wide apart so each reads as its own box."""
@@ -1656,6 +1673,9 @@ def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = 
     decided = {k: vote(pooled[group.get(k, k)], ptries[group.get(k, k)]) for k in votes}
     if strict:
         decided = _strict(decided, group, pooled, ptries)
+    for k, c in examples.items():
+        if decided[k][0] == "7" and is_two(c):
+            decided[k] = ("2", f"{decided[k][1]}; it stands on a line along its foot, which no 7 has")
     for t in tags:
         letter, why_l = decided[t["_keys"]["top"]]
         parts, whys, ok = [], [], True
@@ -1941,6 +1961,7 @@ def _layerless_reads(page, sheet: Sheet, tags: Sequence[dict]) -> None:
     (`note_lines`) and the tag's own text when it is printed as text
     (`text_id`, tag_text_from_words); and two arrows that reach one row of
     circles (`shared_row`). The page's words are its own 30 s parse, read only here."""
+    from lib.plan_drops import pipes_named
     try:
         words = list(page.words)
     except Exception:                                  # no text layer: strokes alone
@@ -1955,20 +1976,21 @@ def _layerless_reads(page, sheet: Sheet, tags: Sequence[dict]) -> None:
                 claimed[(round(c["x"], 1), round(c["y"], 1))] += 1
     for t in tags:
         n_notes = len(t["note_lines"])
+        fits = {n_notes, pipes_named([q["text"] for q in t["note_lines"]])}      # "CW & HW DROP" is one line and two pipes
         for ld in t["leaders"]:
             st = ld.get("stack")
             if not st or not st.get("circles"):
                 continue
             n = len(st["circles"])
             apart = [c for c in st.get("apart") or [] if claimed[(round(c["x"], 1), round(c["y"], 1))] == 1]
-            if st.get("via") and n_notes != n and not (apart and n_notes == n + len(apart)):
+            if st.get("via") and n not in fits and not (apart and n + len(apart) in fits):
                 # the arrow did not enter the row: only the note's own count can say the row is
                 # this tag's
                 ld["stack"], ld["why"] = None, (
                     f"the arrow stops short of a row of {n} pipe circles ({st['via']}) and the "
                     f"note beside the tag lists {n_notes}: the row is not proven to be the tag's")
                 continue
-            if apart and n_notes == n + len(apart):
+            if apart and n + len(apart) in fits:
                 # 3 touching + 1 apart = 4 notes: the circle that stands a slot away is this
                 # tag's, and the count is the proof
                 st["circles"] = st["circles"] + apart
@@ -2301,7 +2323,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
     series: Dict[str, Dict[str, Any]] = {}
     every = [r for _key, rows in sorted(cand.items()) for r in rows]
     crossed = {(id(p), id(a)): w for (p, a, _l), w in zip(every, K.crossed_pairs(
-        [(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs) for p, a, lvs in every]))}
+        [(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs, (p.get("piece") or {}).get("of")) for p, a, lvs in every]))}
     for key, rows in sorted(cand.items()):
         offs, counted = K.series_offsets([(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs[0])
                                           for p, a, lvs in rows], saved, own)
@@ -2451,10 +2473,7 @@ def where(units, x: float, y: float) -> Tuple[Optional[str], str]:
 def expand_id(tag_id: Optional[str]) -> List[str]:
     """'V-1-2' (one vent through the roof for stacks 1 and 2) -> ['V-1',
     'V-2']; 'S-3' -> ['S-3']; unread -> []."""
-    m = re.fullmatch(r"([A-Z]{1,2})-(\d{1,2})(?:-(\d{1,2}))?", str(tag_id or ""))
-    if not m:
-        return []
-    return [f"{m.group(1)}-{m.group(2)}"] + ([f"{m.group(1)}-{m.group(3)}"] if m.group(3) else [])
+    return sorted(RT.printed(tag_id), key=_id_key)
 
 
 def crosscheck(plans: Dict[str, List[Optional[str]]], risers: Dict[str, List[Optional[str]]]
@@ -2463,7 +2482,8 @@ def crosscheck(plans: Dict[str, List[Optional[str]]], risers: Dict[str, List[Opt
 
     `plans`: sheet -> the tag ids it prints (None = unread); `risers`: riser
     sheet -> its tag ids. A combined riser tag (V-1-2) names each stack it
-    joins. Mismatches, every one listed:
+    joins; V-1-4 may be a range, so V-2 and V-3 are on a side that prints it
+    and no mismatch of the other. Mismatches, every one listed:
       on_plans_not_riser   an ID a plan tags that no riser diagram does
       on_riser_not_plans   an ID a riser diagram tags that no plan does
       unread               a tag on either whose text was not decided
@@ -2471,6 +2491,8 @@ def crosscheck(plans: Dict[str, List[Optional[str]]], risers: Dict[str, List[Opt
     on_plans: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
     on_riser: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
     unread = []
+    in_plans, in_riser = (RT.sure(i for v in side.values() for i in v) | {x for v in side.values() for i in v for x in RT.of(i).maybe}
+                          for side in (plans, risers))
     for src, store in ((plans, on_plans), (risers, on_riser)):
         for sheet, ids in src.items():
             for i in ids:
@@ -2485,14 +2507,14 @@ def crosscheck(plans: Dict[str, List[Optional[str]]], risers: Dict[str, List[Opt
     return {"ids": {i: {"plans": sorted([k, v] for k, v in on_plans.get(i, {}).items()),
                         "risers": sorted([k, v] for k, v in on_riser.get(i, {}).items())}
                     for i in ids},
-            "on_plans_not_riser": [i for i in ids if i in on_plans and i not in on_riser],
-            "on_riser_not_plans": [i for i in ids if i in on_riser and i not in on_plans],
+            "on_plans_not_riser": [i for i in ids if i in on_plans and i not in in_riser],
+            "on_riser_not_plans": [i for i in ids if i in on_riser and i not in in_plans],
             "unread": sorted(Counter(unread).items())}
 
 
 def _id_key(i: str):
-    m = re.fullmatch(r"([A-Z]+)-(\d+)", i)
-    return (m.group(1), int(m.group(2))) if m else (i, 0)
+    m = re.fullmatch(r"([A-Z]+)-(\d+)(.*)", i)
+    return (m.group(1), int(m.group(2)), m.group(3)) if m else (i, 0, "")
 
 
 # ── the rows C1 reads ──────────────────────────────────────────────────────
@@ -2747,14 +2769,14 @@ def continuity(rows: Sequence[dict], tol_in: float = 6.0) -> List[Dict[str, Any]
     by: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for r in rows:
         if r.get("status") == "located" and r.get("at_arch") and r.get("tag_id"):
-            by[(r["track"], r["tag_id"])].append(r)
+            by[(r["track"], RT.number(r["tag_id"]))].append(r)
     out = []
-    for (track, tid), rs in sorted(by.items(), key=lambda kv: (kv[0][0], _id_key(kv[0][1]))):
+    for (track, _no), rs in sorted(by.items(), key=lambda kv: (kv[0][0], _id_key(kv[0][1]))):
         pts = [r["at_arch"] for r in rs]
         cx = sum(p[0] for p in pts) / len(pts)
         cy = sum(p[1] for p in pts) / len(pts)
         spread = max(inches(math.dist(p, (cx, cy))) for p in pts)
-        out.append({"track": track, "id": tid,
+        out.append({"track": track, "id": rs[0]["tag_id"],
                     "floors": sorted({r["plumbing_sheet"] for r in rs}),
                     "stacks": len(rs), "max_from_mean_in": round(spread, 1),
                     "same_place": spread <= tol_in})
@@ -2983,6 +3005,8 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
 
     def several(page, trade):
         """What is said of a sheet that draws, or may draw, the plans of several floors; None for one that draws one plan."""
+        if page.get("piece"):                        # one of the plans of its sheet, by itself (lib.plan_sheet_split)
+            return None
         k = str(page.get("page_id"))
         if k not in looked:
             looked[k] = PC.look(lambda: open_page(page), page.get("sheet_title"), trade, "their pipes" if trade else "them")

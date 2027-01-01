@@ -23,6 +23,7 @@ import numpy as np
 
 from lib import plan_clash_holes as H
 from lib import plan_grid_lines as G
+from lib import plan_sleeve_looks as LK
 from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_said as SD
 from lib import plan_sleeve_sizes as Z
@@ -538,7 +539,8 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
         for k, fs in open_.items():
             ask.append({"id": k or SD.next_id(S.answers, "fd_mark"), "text": f"{fs[0].sheet} draws {'a square' if len(fs) == 1 else f'{len(fs)} squares'} with a circle in {'it' if len(fs) == 1 else 'them'} and no tag that could be read. "
                         f"{'Is it a floor drain' if len(fs) == 1 else 'Are they floor drains'}?", "why": "a floor drain needs a hole through the slab; the answer holds for this mark on every floor" + ("" if k else SD.again(S.answers, "fd_mark", len(fs))),
-                        "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in fs[0].at], "at_pts": [[round(v, 2) for v in f.at] for f in fs], "places": [_spot(f, floor) for f in fs], "answer": None})
+                        "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in fs[0].at], "at_pts": [[round(v, 2) for v in f.at] for f in fs], "places": [_spot(f, floor) for f in fs], "answer": None,
+                        "looks": [LK.look(s, [f.at for f in fs if f.sheet == s], LK.THING) for s in dict.fromkeys(f.sheet for f in fs)]})
         for f, a in zip(bare, said_of):
             if not a or a[0] != "yes":
                 f.at = None
@@ -591,7 +593,8 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
         quote = next((q for v in F.views for q in v["hung"]), None)
         ask.append({"id": k or SD.next_id(S.answers, "hung:" + floor), "text": f"{_many('toilet', len(fs))} of this floor {'is' if len(fs) == 1 else 'are'} drawn without a tank. Do{'es it' if len(fs) == 1 else ' they'} hang on the wall?",
                     "why": "a toilet that hangs on the wall has no hole in the slab; one that stands on the floor has" + (f". The sheets say: {quote}" if quote else "") + ("" if k else SD.again(S.answers, "hung:" + floor, len(fs))), "sleeve_nos": [], "choices": None,
-                    "at_pt": [round(v, 2) for v in fs[0].mid], "at_pts": [[round(v, 2) for v in f.mid] for f in fs], "places": [_spot(f, floor) for f in fs], "answer": None})
+                    "at_pt": [round(v, 2) for v in fs[0].mid], "at_pts": [[round(v, 2) for v in f.mid] for f in fs], "places": [_spot(f, floor) for f in fs], "answer": None,
+                    "looks": [LK.look(None, [f.mid for f in fs], LK.THING)]})
     if any(o["basis"] == "rough_in" for o in out):
         notes.append("A toilet placed by the rough-in is on the middle of the bowl as the plan draws it. Check it against the distance to the side wall the job asks for, above all in an accessible bathroom.")
     if F.fixtures or any(v["tags"] for v in F.views):

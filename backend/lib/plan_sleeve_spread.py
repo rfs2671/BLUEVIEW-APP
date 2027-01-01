@@ -203,7 +203,8 @@ def spread(doc: dict, gap_in: float = GAP_IN, arch: Optional[Dict[str, W.Page]] 
     todo, ppi = rows(doc), (doc.get("frame") or {}).get("ppi")
     if not todo or not ppi:
         return doc
-    page = (arch or {}).get(str(doc["frame"].get("a_page_id")))
+    from lib.plan_sheet_split import real
+    page = (arch or {}).get(real(doc["frame"].get("a_page_id")))       # (of a sheet read plan by plan, the page itself)
     holes = {h.no: h for h in E.holes(doc)}
     members = [(m, P._BLOCKING[m["kind"]], np.array(m["polygon_pt"], float)) for m in doc.get("frame_members") or () if P._BLOCKING.get(m["kind"])]
     step: Dict[Any, np.ndarray] = {}

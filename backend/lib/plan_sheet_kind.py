@@ -1148,14 +1148,19 @@ def said_words(levels: Sequence[str]) -> str:
 class _Claim:
     """One plan of a run: its place in the numbers, the levels it prints, where those stand in the climb (None: only the building says)."""
 
-    def __init__(self, page: dict):
-        self.pages, self.name = [page], str(page.get("sheet_number"))
+    def __init__(self, page: dict, *more: dict):
+        """`more`: the other plans the same sheet draws (lib.plan_sheet_split). One sheet has one place in the numbers, whichever of its plans is drawn over the
+        other, and stands there with all its floors."""
+        self.pages, self.name = [page, *more], str(page.get("sheet_number"))
         self.title = page.get("sheet_title")
         at = plan_number(self.name)
         self.digit, self.num = at[0], int(at[0]) * 100 + at[1]
         slab = BELOW_SLAB_WORDS.sub(" ", str(self.title or ""))
         self.ground = slab != str(self.title or "")               # the pipes under a slab: of no storey, whichever slab it names
         self.levels = (UNDERGROUND,) if self.ground else floors_of(self.title)
+        if more:
+            every = {l for p in self.pages for l in floors_of(p.get("sheet_title"))}
+            self.levels = tuple(sorted(every, key=lambda l: ((_span_of((l,), None) or (0.0,))[0], l)))
         self.key = (tuple(sorted(self.levels)), frozenset(_words(self.title) & _OF_ITS_OWN), floors_of(slab) if self.ground else ())
         self.text = re.findall(r"[A-Z0-9]+", str(self.title or "").upper())
         self.span: Optional[Tuple[float, float]] = None
@@ -1193,14 +1198,19 @@ def _runs_of(sheets: Iterable[dict]) -> List[List[_Claim]]:
     """The whole-floor plans of one trade by what they draw and their number series, each number once. Series that share no more than one title
     are one run, S-101, S-201, S-301 or a cellar at S-001 under S-101: two that share more draw the building twice."""
     by: Dict[Any, Dict[str, Dict[Any, _Claim]]] = defaultdict(lambda: defaultdict(dict))
-    for p in sheets:
+    plans: Dict[Any, List[dict]] = {}                          # the plans one sheet draws are one sheet of the run
+    for n, p in enumerate(sheets):
         num, title = p.get("sheet_number"), p.get("sheet_title")
         if not plan_number(num) or not _plan_of_its_floors(num, title):
             continue
-        c, k = _Claim(p), _run_key(num, title)
+        piece = None if BELOW_SLAB_WORDS.search(str(title)) else p.get("piece")
+        plans.setdefault((piece["of"], _run_key(num, title)) if piece else n, []).append(p)
+    for ps in plans.values():
+        num, title = ps[0].get("sheet_number"), ps[0].get("sheet_title")
+        c, k = _Claim(*ps), _run_key(num, title)
         at = by[(k[0], k[2], _standing(title) == 2)][c.digit]
         if (c.num, c.key) in at:
-            at[(c.num, c.key)].pages.append(p)
+            at[(c.num, c.key)].pages += ps
         else:
             at[(c.num, c.key)] = c
 
@@ -1250,6 +1260,20 @@ def _contested(run: Sequence[_Claim]) -> List[List[_Claim]]:
     for c in run:
         by[c.key].append(c)
     return [g for g in by.values() if len({c.num for c in g}) > 1]
+
+
+def _also_drawn(run: Sequence[_Claim]) -> List[Tuple[_Claim, _Claim, dict, dict]]:
+    """[(sheet, another, its plan, the other's plan)] of one floor, where one of the two sheets draws the plans of several floors and only some of those are
+    drawn again: a sheet whose floors are all drawn again belongs to a second set of plans."""
+    own = [(c, p, tuple(sorted(floors_of(p.get("sheet_title"))))) for c in run if not c.ground for p in c.pages if p.get("piece") or len(c.pages) == 1]
+    several = lambda c: len({l for d, _p, l in own if d is c}) > 1                                                     # noqa: E731
+    again = {id(c): {l for d, _p, l in own if d is c and any(e.num != c.num and m == l for e, _q, m in own)} for c in run}
+    out = []
+    for k, (c, p, l) in enumerate(own):
+        for d, q, m in own[k + 1:]:
+            if m == l and d.num != c.num and any(several(x) and len(again[id(x)]) < len({n for e, _p, n in own if e is x}) for x in (c, d)):
+                out.append((c, d, p, q))
+    return out
 
 
 def _mezzanine(runs: Iterable[Sequence[_Claim]]) -> Optional[float]:
@@ -1391,6 +1415,10 @@ def number_contradicts(sheets: Iterable[dict], building: Iterable[dict] = ()) ->
                     say(c, f"{' and '.join(q.name for q in two)} are one sheet by their number and say {' and '.join(said_words(q.levels) for q in two)}: one title may be wrong")
         groups = _contested(run) if times == 1 else []
         one_series = digit_is_floor((c.digit, c.num % 100) for c in run) or len({c.digit for c in run}) == 1
+        for a, b, p, q in _also_drawn(run) if times == 1 else ():        # one plan of a sheet that draws several, and another sheet of that floor
+            why = f"Sheets {a.name} and {b.name} both say {said_words(floors_of(p.get('sheet_title')))}; one title may be wrong"
+            out.setdefault(id(p), why)
+            out.setdefault(id(q), why)
         for group in groups:
             others_at = [(q.num, q.span) for q in run if q.span and q not in group]
             right, at = _rightful(group, run, missing)
@@ -1520,13 +1548,13 @@ def existing_beside(sheets: Sequence[dict]) -> Dict[int, str]:
     return out
 
 
-def crossed_pairs(rows: Sequence[Tuple[Any, Any, Any, Any, Sequence[str]]]) -> List[Optional[str]]:
-    """For [(number, title, A number, A title, the levels they meet on)] of one track, per pair: why it contradicts the others, or None. The two
+def crossed_pairs(rows: Sequence[Tuple]) -> List[Optional[str]]:
+    """For [(number, title, A number, A title, the levels they meet on, and for one plan of a sheet that draws several the sheet's id)] of one track, per pair: why it contradicts the others, or None. The two
     series climb the building past the same floors, so the pairs never cross; one that does is mistitled on one side. A sheet that meets
     a typical plan above its first floor says nothing here."""
     out: List[Optional[str]] = [None] * len(rows)
     by: Dict[Any, List[Tuple[Tuple[str, int], Tuple[str, int], int]]] = defaultdict(list)
-    for k, (num, title, a_num, a_title, on) in enumerate(rows):
+    for k, (num, title, a_num, a_title, on, *_sheet) in enumerate(rows):
         i, j = plan_number(num), plan_number(a_num)
         al = floors_of(a_title)
         if i and j and on and not _skips(al) and not _skips(floors_of(title)) and (not is_typical_levels(al) or al[0] in on):
@@ -1541,7 +1569,7 @@ def crossed_pairs(rows: Sequence[Tuple[Any, Any, Any, Any, Sequence[str]]]) -> L
         # a sheet of several floors meets a plan a floor: it is in the climb once, at its first
         first: Dict[Tuple[int, str], Tuple[int, int, int]] = {}
         for n, a, k in sorted(run):
-            first.setdefault((n, str(rows[k][1])), (n, a, k))
+            first.setdefault((n, str(next((x for x in rows[k][5:] if x), rows[k][1]))), (n, a, k))
         bad = set(_out_of_order(list(first.values())))
         for n, _a, k in run:
             if k in bad:

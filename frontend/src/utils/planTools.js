@@ -317,6 +317,7 @@ export function normalizeClash(body) {
                closeByTrack: s.sensitivity_by_track && typeof s.sensitivity_by_track === 'object' ? s.sensitivity_by_track : null },
     // what the check had on each side, when the server says: {frames, pipes}, and a status per floor
     compared: s.compared && typeof s.compared === 'object' ? s.compared : null,
+    beingUpdated: typeof b.being_updated === 'string' ? b.being_updated : '',
     noFloorChecked: Array.isArray(b.floors) && b.floors.length > 0 && b.floors.every((f) => f && f.status === 'not_checked'),
     items,
     inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])

@@ -53,6 +53,7 @@ const stubs = {
   './PlanText': { __esModule: true, default: box('Text') }, './PlanUI': { PlanButton: 'PlanButton', StatusPill: 'StatusPill', Segmented: 'Segmented', useWash: () => '#eee' },
   './ZoomPicture': { __esModule: true, default: 'ZoomPicture' }, './SleeveRisers': { __esModule: true, default: 'SleeveRisers' }, '../utils/api': { planToolsAPI: api },
   '../context/ThemeContext': { useTheme: () => ({ colors: { text: {}, status: {}, border: {} } }) }, '../styles/theme': { spacing: new Proxy({}, { get: () => 8 }) }, '../utils/sleeveDrawing': words,
+  '../utils/lookedAt': loadEsm('src/utils/lookedAt.js'), '../utils/lastKnown': { lastKey: () => 'k', readLast: async () => null, keepLast: async () => {} },
   './ProblemAnswers': { AnswerBox: 'AnswerBox', AnswerProgress: 'AnswerProgress', SaidStrip: 'SaidStrip', ToldLine: 'ToldLine' }, '../utils/problemAnswers': loadEsm('src/utils/problemAnswers.js'),
   '../hooks/useProblemAnswers': { __esModule: true, default: () => ({ said: {}, told: [], waiting: 0, trouble: '', say() {}, hear() {} }) },
   '../hooks/useAnswersInTurn': { __esModule: true, default: () => ({ at: null, last: null, still: false, flip() {}, tally: { total: 0, open: 0, answered: 0 } }), usePictureRoom: () => [200, () => {}] },

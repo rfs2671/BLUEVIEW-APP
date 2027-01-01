@@ -2332,7 +2332,7 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}`, { params: set ? { set } : {}, timeout: 60000 });
     return response.data;
   },
-  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no' | 'riser' (the size a question asks about, on its riser diagram). { image: 'data:image/png;base64,...', width, height, pages, title }
+  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no' | 'drops' (with `line`, the question's id, and page: the drawing itself round its places) | 'riser' (the size a question asks about, on its riser diagram). { image: 'data:image/png;base64,...', width, height, pages, title }
   sleevePicture: async (projectId, floor, { set, view = 'plan', page = 1, large = false, line } = {}) => {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/picture`,
       { params: { view, page, large, ...(set ? { set } : {}), ...(line ? { line } : {}) }, timeout: 120000 });
@@ -2350,8 +2350,9 @@ export const planToolsAPI = {
   },
   // value: 'yes' | 'no' | 'all' | 'none' | [ids] | null (ask again)
   // `shown`: the question's own mark of what it showed; the server refuses an answer to a question that has changed since (409)
-  sleeveAnswer: async (projectId, floor, id, value, set, shown) => {
-    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/answer`, { id, value, ...(value != null && shown ? { shown } : {}) }, { params: set ? { set } : {} });
+  // `looked`: of a question with a picture for each place, the ids of the places whose picture was on the screen
+  sleeveAnswer: async (projectId, floor, id, value, set, shown, looked) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/answer`, { id, value, ...(value != null && shown ? { shown } : {}), ...(value != null && looked ? { looked } : {}) }, { params: set ? { set } : {} });
     return response.data;
   },
   // THE RISERS NO DRAWING SHOWS (backend lib/plan_sleeve_added.py): the plan to put one on, { image, width, height, corner_pt, pt_per_dot, ppi, page_pt, rulers, shown }

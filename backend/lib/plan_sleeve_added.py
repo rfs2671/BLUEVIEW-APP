@@ -34,6 +34,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_electric_sheets as ES
+from lib import plan_sleeve_looks as LK
 from lib import plan_sleeve_sizes as Z
 
 
@@ -546,7 +547,7 @@ def _rooms(docs: Sequence[dict], held: Dict[str, List[dict]], person: Optional[d
             rooms.append({"text": r["text"], "at_pt": r["at_pt"], "answer": r["answer"]})
             if r["answer"] not in ("yes", "no"):
                 ask.append({"id": r["id"], "text": text(g), "why": "no drawing that was read shows the electric risers. No hole is drawn from this answer: after a yes a person puts the riser in its place", "sleeve_nos": [], "choices": None,
-                            "at_pt": r["at_pt"], "answer": None, **({"same": same} if len(g) > 1 else {})})
+                            "at_pt": r["at_pt"], "answer": None, "looks": [LK.look(None, [r["at_pt"]], LK.ROOM)], **({"same": same} if len(g) > 1 else {})})
     return out
 
 

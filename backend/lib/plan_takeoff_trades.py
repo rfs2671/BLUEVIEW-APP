@@ -56,6 +56,7 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tu
 from lib.plan_sheet_roles import typical_label
 
 from lib import plan_column_certificate as CERT
+from lib import plan_riser_tags as RT
 
 WALLS = "Walls"
 STACKS = "Plumbing stacks"
@@ -1656,7 +1657,7 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
             why = "the tag and the pipe disagree: " + "; ".join(r["findings"])
         elif not tag_vote_ok(r.get("tag_read"))[0]:
             why = tag_vote_ok(r.get("tag_read"))[1]
-        elif tag in not_on_riser:
+        elif RT.same(tag, not_on_riser):
             why = f"{tag} is on the plans but on no riser diagram (the cross-check disagrees)"
         elif not ok_reg:
             why = why_reg

@@ -1,7 +1,8 @@
 """ONE LIST FOR THE ENGINEER: every hole of a floor held against the frame and against every other hole, whatever trade it is for.
 
 The pipes' sleeves (1, 2 ..), the outlets of fixtures (F-1 ..), the holes of ducts and risers (D-1 ..) and those a person placed (E-1 ..: lib.plan_sleeve_added)
-are laid out on one deck, so they are checked together and what must be decided stands in one list with one run of numbers. A row's "trouble" is the lines of that list it stands in.
+are laid out on one deck, so they are checked together and what must be decided stands in one list with one run of numbers. A row's "trouble" is the lines of that list it stands in; a line of
+kind "size" asks for a size and names its sleeves, and is no trouble of the place: it stands on no row, whose own words say that its size is to confirm.
 
     decided(doc) -> the document with "trouble" (the list) and each row's own line numbers, made anew each time
 
@@ -19,7 +20,7 @@ from lib import plan_clash_holes as H
 
 #: two holes with less than this between them are one opening, or one of them moves (inches)
 BETWEEN_IN = 1.0
-_RANK = {"column": 0, "beam": 1, "shaft": 1.4, "edge": 1.6, "wall": 2, "post": 3, "hold-down": 3, "stair": 4, "sleeve": 5, "near_column": 6}
+_RANK = {"column": 0, "beam": 1, "shaft": 1.4, "edge": 1.6, "wall": 2, "post": 3, "hold-down": 3, "stair": 4, "sleeve": 5, "near_column": 6, "diagram": 7, "label": 8, "size": 9}
 
 
 def order(no: Any) -> Tuple[int, str, int]:
@@ -216,8 +217,8 @@ def _alike(found: List[dict]) -> List[List[dict]]:
 
 
 def _line(of, kind, text, certain, gap, tol, member=None) -> dict:
-    return {"of": list(of), "sleeve_nos": [n for n in of if order(n)[0] == 0], "kind": kind, "member": member, "overlap_in": round(-gap, 2) if gap < 0 else None, "gap_in": round(gap, 2) if gap >= 0 else None,
-            "tolerance_in": round(tol, 2), "certain": bool(certain), "text": text + "."}
+    return {"of": list(of), "sleeve_nos": [n for n in of if order(n)[0] == 0], "kind": kind, "member": member, "overlap_in": round(-gap, 2) if gap is not None and gap < 0 else None, "gap_in": round(gap, 2) if gap is not None and gap >= 0 else None,
+            "tolerance_in": round(tol, 2) if tol is not None else None, "certain": bool(certain), "text": text if text.endswith("?") else text + "."}
 
 
 def _together(hs: List[_Hole], ppi: float) -> List[dict]:
@@ -293,6 +294,26 @@ def only_side_by_side(row: dict) -> bool:
     return bool(row.get("trouble")) and bool(row.get("side_by_side"))
 
 
+def _sheets_disagree(hs: List[_Hole], doc: dict) -> List[dict]:
+    """What two sheets of the plumber say against each other about these holes (lib.plan_drops.for_the_engineer)."""
+    out = []
+    for x in doc.get("disagree") or ():
+        of = [h.no for h in hs if h.row.get("id") in x["ids"]]
+        if of:
+            out.append(_line(of, x["kind"], f"{names(of)}: {x['text'][0].upper()}{x['text'][1:]}", False, None, None))
+    return out
+
+
+def _sizes(hs: List[_Hole], doc: dict) -> List[dict]:
+    """The sizes the engineer is asked for, one line for each kind of question (lib.plan_sleeve_size_asks)."""
+    out = []
+    for x in doc.get("size_asks") or ():
+        of = [h.no for h in hs if h.row.get("id") in x["ids"]]
+        if of:
+            out.append(_line(of, "size", f"{names(of)}: {x['text']}", False, None, None))
+    return out
+
+
 def decided(doc: dict) -> dict:
     """The document with its one list. The rows' own line numbers are written anew: a document may gain rows and be decided again."""
     hs = holes(doc)
@@ -302,12 +323,12 @@ def decided(doc: dict) -> dict:
     ppi = (doc.get("frame") or {}).get("ppi")
     if not hs or not ppi:
         return _said(doc, [])
-    found = _members(hs, doc, ppi) + _shafts(hs, doc) + _together(hs, ppi)
+    found = _members(hs, doc, ppi) + _shafts(hs, doc) + _together(hs, ppi) + _sheets_disagree(hs, doc) + _sizes(hs, doc)
     found.sort(key=lambda t: (not t["certain"], _RANK.get(t["kind"], 9), [order(n) for n in t["of"]]))
     by = {h.no: h.row for h in hs}
     for k, t in enumerate(found, 1):
         t["no"] = k
-        for n in t["of"]:
+        for n in t["of"] if t["kind"] != "size" else ():
             by[n]["trouble"].append(k)
     for h in hs:
         if h.row["trouble"] and all(found[k - 1]["kind"] == "row" for k in h.row["trouble"]):

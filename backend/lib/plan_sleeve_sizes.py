@@ -170,7 +170,13 @@ def group_line(line: str) -> Optional[Dict[str, Any]]:
 
 
 def note_lines(row: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Every readable line of the note beside a riser's tag."""
+    """Every readable line of the note beside a riser's tag. A drop that ends at its fixture (`drops_end`: lib.plan_drops) goes no way through a slab."""
+    ends = row.get("drops_end")
+    ls = _note_lines(row)
+    return [dict(p, ways=(), ends=True) if p["text"] in ends else p for p in ls] if ends else ls
+
+
+def _note_lines(row: Dict[str, Any]) -> List[Dict[str, Any]]:
     out = []
     if row.get("riser_group"):
         return [dict(p, side=side) for side, ls in sorted((row.get("note_strokes") or {}).items()) for p in map(group_line, ls) if p]
@@ -350,7 +356,7 @@ def own_lines(row: Dict[str, Any], service: Optional[str]) -> List[dict]:
 def pipe_size(row: Dict[str, Any], service: Optional[str], way: str) -> Dict[str, Any]:
     """{"status": "printed" | "to_confirm", "inches", "text", "quote", "why"} of the pipe in the direction it crosses the slab."""
     ls = _mine(note_lines(row), service)
-    here = [p for p in ls if way in p["ways"] or not p["ways"]]
+    here = [p for p in ls if way in p["ways"] or not p["ways"] and not p.get("ends")]
     seen = sorted({p["inches"] for p in here if p["inches"]})
     quote = "; ".join(dict.fromkeys(p["text"] for p in here or ls)) or None
     if len(seen) == 1 and all(p["inches"] for p in here):

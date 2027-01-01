@@ -311,10 +311,16 @@ def riser_size(row: Dict[str, Any], system: Optional[str]) -> Optional[str]:
     return Z.said(said.pop()) if len(said) == 1 else None
 
 
+#: a drop to a fixture is shown ending this high over the floor: no drawing gives the height
+DROP_ENDS_FT = 2.0
+
+
 def goes_down(row: Dict[str, Any]) -> Dict[Optional[str], bool]:
     """{system that a line of the note beside the riser names, None where it names none: whether that pipe goes down from here}: 4" UP is False, 4" UP&DN is True."""
     from lib import plan_sleeve_sizes as Z
     out: Dict[Optional[str], bool] = {}
+    if row.get("drop"):
+        return {row["drop"]["service"]: False}
     for p in Z.note_lines(row):
         for s in (p.get("service"), *(p.get("also") or ())):
             if p.get("ways"):
@@ -1041,7 +1047,7 @@ def _one(names: Sequence[str]) -> str:
 # ── ducts and sprinkler pipes that go up and down: from the kept sleeve drawing ─────────────────────────────────────────────
 
 #: raised when `risers_of` gives something else: rows made by another are made again
-RISERS_VERSION = 2
+RISERS_VERSION = 3
 #: electric is only drawn from an electrical drawing
 NO_ELECTRIC = "no electrical drawing was read for these plans"
 NONE_ELECTRIC = "no electrical drawing was found in this set"
@@ -1060,7 +1066,8 @@ SAME_RISER_FT = 0.5
 
 def risers_of(docs: Sequence[dict]) -> List[Dict[str, Any]]:
     """What the model needs of the floors of a sleeve drawing (lib.plan_sleeve_store.floors), kept small: for each slab the ducts, sprinkler and standpipes the
-    drawings prove to pass it, and what each plumbing pipe that passes it carries, with its size where one is printed."""
+    drawings prove to pass it, what each plumbing pipe that passes it carries, with its size where one is printed, and what the drawing says of the pipes marked DROP."""
+    from lib import plan_drops_told as TD
     out = []
     for d in docs:
         fr = d.get("frame") or {}
@@ -1075,6 +1082,7 @@ def risers_of(docs: Sequence[dict]) -> List[Dict[str, Any]]:
         pipes = [{"at": x["at_pt"], "service": x["service"], "basis": x.get("service_basis"), "size": x["pipe_size"]["text"] if (x.get("pipe_size") or {}).get("status") == "printed" else None}
                  for x in d.get("sleeves") or () if x.get("at_pt") and x.get("service") in SYSTEMS]
         out.append({"floor": str(d["floor"]["key"]), "page_id": str(fr["a_page_id"]), "sheet": fr.get("a_sheet"), "ducts": ducts, "pipes": pipes, **({"none": none} if none else {})})
+        out[-1]["drops"] = TD.verdicts(d)
         placed = [{"id": x["id"], "no": x["no"], "trade": x["trade"], "service": x["service"], "each": x.get("each_pt") or [x["at_pt"]], "in": x.get("size_in"), "size": (x.get("size") or {}).get("text"),
                    "count": x.get("count") or 1, "by": x.get("by")} for x in d.get("added") or () if x.get("at_pt")]
         if placed:
@@ -1151,10 +1159,12 @@ NO_SLAB_OVER = "the sleeve drawing has no plan of the slab over this floor, and 
 
 
 def placed_mark(person: Optional[dict], track: str) -> Optional[str]:
-    """What a person's risers of one set of drawings are known again by; None when he placed none."""
+    """What the risers a person placed in one set of drawings, and his answers about pipes marked DROP, are known again by; None when there are none."""
+    from lib import plan_drops_told as TD
+    drops = TD.mark(person, track)
     live = sorted((r for r in (person or {}).get("added") or () if r.get("set") == track and not r.get("removed")), key=lambda r: str(r.get("id")))
     return hashlib.sha1(repr([(r.get("id"), r.get("no"), r.get("trade"), r.get("what"), r.get("size_in"), r.get("count"), r.get("way"), r.get("floors"), sorted((f, p.get("at")) for f, p in (r.get("places") or {}).items()),
-                               r.get("by"), r.get("at")) for r in live]).encode()).hexdigest()[:16] if live else None
+                               r.get("by"), r.get("at")) for r in live] + ([drops] if drops else [])).encode()).hexdigest()[:16] if live or drops else None
 
 
 def tries_of(row: Optional[Dict[str, Any]]) -> Dict[str, Tuple[int, Any]]:

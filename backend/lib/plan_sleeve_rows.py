@@ -28,7 +28,14 @@ def texts(row: Dict[str, Any]) -> List[str]:
 
 
 def lines(row: Dict[str, Any]) -> List[Optional[dict]]:
-    return [Z.parse_line(t) or Z.way_line(t) for t in texts(row)]
+    ends = row.get("drops_end") or ()                        # a drop that ends at its fixture goes no way through a slab (lib.plan_drops)
+    got = [Z.parse_line(t) or Z.way_line(t) for t in texts(row)]
+    return [dict(p, ways=(), ends=True) if p and p["text"] in ends else p for p in got]
+
+
+def drops(row: Dict[str, Any]) -> List[int]:
+    """The lines of a note that are drops which end at their fixture."""
+    return [i for i, p in enumerate(lines(row)) if p and p.get("ends")]
 
 
 def own(row: Dict[str, Any], i: int) -> Dict[str, Any]:
@@ -192,4 +199,4 @@ def way_round(places: Dict[int, int], n: int) -> Optional[str]:
     return fits[0] if len(fits) == 1 else None if fits else "no"
 
 
-__all__ = ["give", "line_of", "way_round", "texts", "lines", "own", "can_order", "in_order", "one_step", "right_over", "settled_by_below", "order_shown", "RIGHT_OVER"]
+__all__ = ["drops", "give", "line_of", "way_round", "texts", "lines", "own", "can_order", "in_order", "one_step", "right_over", "settled_by_below", "order_shown", "RIGHT_OVER"]
