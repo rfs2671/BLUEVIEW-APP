@@ -241,6 +241,10 @@ class AnotherWallStandsWhereItWas(Words):
         two = (q["plans"][n] if n is not None else q)["taken_out"]
         self.assertEqual(len({x["key"] for x in two}), 2)
         x = next(x for x in two if not x.get("open"))                        # put back, it is that one alone that is back
+        # a line that is not in the list any more: a sentence and "the list changed", for pressing again can never help
+        gone = run(self.h.send("admin", "POST", f"wall-questions/{x['place']}/put-back", json={"wall": "no such line"}))
+        self.assertEqual((gone.status_code, gone.json()["detail"]["reason"]), (409, "list_changed"), gone.text[:300])
+        self.assertIn("Nothing was put back", gone.json()["detail"]["message"])
         self.assertEqual(run(self.h.send("admin", "POST", f"wall-questions/{x['place']}/put-back", json={"wall": x["key"]})).status_code, 200)
         self.named("59 ft P1A taken out on .*the plan moved", counted=366.0)
 

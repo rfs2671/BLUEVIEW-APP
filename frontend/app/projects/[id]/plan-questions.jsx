@@ -1262,7 +1262,9 @@ export default function PlanQuestionsScreen() {
       const d = await load({ quiet: true, turn });
       if (turn === sending.current) { setSaved({ text: 'It counts again.', n: Date.now() }); if (!d) setNoteFor(LAST_NOT_SAVED); }
     } catch (e) {
-      if (turn === sending.current) setNoteFor(answeredSince(e) || 'It was not put back. Try again.', name);
+      const changed = answeredSince(e);
+      if (changed) { keepId.current = name; await load({ quiet: true, turn }); }          // the line is gone from the list: show the list as it is now
+      if (turn === sending.current) setNoteFor(changed || 'It was not put back. Try again.', name);
     } finally {
       if (turn === sending.current) { setSaving(false); setSavingKey(''); }
     }
