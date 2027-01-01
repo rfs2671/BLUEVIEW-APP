@@ -136,10 +136,17 @@ def test_a_place_of_more_pipes_loses_the_one_that_ends_and_its_counts_follow():
 @pytest.mark.parametrize("state, words", [("ends", "it is shown to end at its fixture"), ("called", "taken to end, to be checked"), ("person", "Pat said that it ends"), ("through", "Pat said that it goes on through")])
 def test_at_a_beam_the_words_are_those_of_today(state, words):
     from lib import plan_clash_beam_floor as B
-    e = {"what": "riser", "x": XY[0], "y": XY[1], "site_why": B.drop_words("CW DROP", "open"), "tolerance_basis": "x"}
-    r, = TD.clash_rows([{"record_type": "clash_within_tolerance", "track": "filed", "floor": "2", "a_sheet": SHEET, "entries": [e]}], of_one(ring(state, hole=state == "through", by="Pat")))
-    assert words in r["entries"][0]["site_why"] and r["entries"][0]["tolerance_basis"] + "." == r["entries"][0]["site_why"]
-    assert bool(r["entries"][0].get("called_drop")) == (state != "through") and "called_drop" not in e
+    passes = {"state": "open", "why": B.drop_words("CW DROP", "open"), "line": "CW DROP"}
+    e = B.class_of({"what": "riser", "x": XY[0], "y": XY[1], "plumbing_sheet": "P-102.00", "residual_in": 1.0, "measured": {"within_tolerance": True, "tolerance_basis": "drawn at the face"}}, passes)
+    assert e["site_why"] == passes["why"] and e["tolerance_basis"] + "." == e["site_why"]
+    row = {"record_type": "clash_within_tolerance", "track": "filed", "floor": "2", "a_sheet": SHEET, "source": "riser", "frame": {"tag": "B-1", "polygon_a": [[0, 0], [9, 0], [9, 9]]}, "entries": [e]}
+    r, = TD.clash_rows([row], of_one(ring(state, hole=state == "through", by="Pat")))
+    got = r["entries"][0]
+    if state == "through":                                # what was held back because nobody knew it is not held back any more: the place is what it measures
+        assert words in got["goes_on"] and "site_why" not in got and got["tolerance_basis"] == "drawn at the face"
+    else:
+        assert words in got["site_why"] and got["tolerance_basis"] + "." == got["site_why"]
+    assert bool(got.get("called_drop")) == (state != "through") and "called_drop" not in e
 
 
 # ── through the server ─────────────────────────────────────────────────────

@@ -1032,6 +1032,16 @@ def _own_open_drop(m: _Mark) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _drop_on(m: _Mark) -> Optional[Dict[str, str]]:
+    """The drop this very pipe is, when its own line is known and the drawings show that it goes on through the slab: {"line", "why"}."""
+    for r in m.rows or ():
+        for line, why in (r.get("drops_on") or {}).items():
+            own = R.lines(r)[m.shown[0]] if m.group and m.shown and len(R.lines(r)) > m.shown[0] else None
+            if own["text"] == line if own else m.service and ((Z.parse_line(line) or {}).get("service") or r.get("tag_system")) == m.service:
+                return {"line": line, "why": why}
+    return None
+
+
 def _open_drops(m: _Mark) -> List[Tuple[str, str]]:
     """Why the hole of a pipe that is called a drop is to be confirmed (lib.plan_drops): [(in a few words, whole)], of its own line, or of a line that may be its own."""
     out: Dict[str, List[str]] = defaultdict(list)
@@ -1166,11 +1176,11 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
         go.append({"m": m, "low": q, "basis": basis, "text": text, "at": at, "id": i, "far": far, "doubt": doubt, **({"drops_in_row": drops} if drops else {}), **({"drop_said": dropped} if dropped else {})})
         book.give(m.ids + (q.ids if q else []), L.HOLE, i)
 
-    def stays(m, reason, at_sheet=None, settled=False, count=1, asked=None, drop=None):
+    def stays(m, reason, at_sheet=None, settled=False, count=1, asked=None, drop=None, said=None):
         """`settled`: the drawings show that no hole of this slab is missing by it (it starts here, or the pipe's own hole is on the plan). `drop`: it is drawn as a drop without a hole."""
         book.give(m.ids, L.ASKED if asked else L.NAMED, asked or reason)
         no.append({"tag": "/".join(m.tags) or (m.read_tag if drop else None) or None, "service": m.service or (", ".join(m.group) if m.group else None), "count": count, "sheet": m.sheet,
-                   "at_sheet_pt": [round(v, 2) for v in at_sheet or m.sheet_at], "at_pt": [round(v, 2) for v in m.at] if m.page == frame else None, "reason": reason, "settled": settled, "mark": False, **({"asked": asked} if asked else {}), **({"drop": drop} if drop else {})})
+                   "at_sheet_pt": [round(v, 2) for v in at_sheet or m.sheet_at], "at_pt": [round(v, 2) for v in m.at] if m.page == frame else None, "reason": reason, "settled": settled, "mark": False, **({"asked": asked} if asked else {}), **({"drop": drop} if drop else {}), **({"said": said} if said else {})})
 
     def question(m, q, text, at, also=(), doubt=None):
         """`also`: another reading of the same riser (a tag whose arrow was lost) that ends as this mark does. `doubt`: what stays unsure after a yes."""
@@ -1179,7 +1189,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
         if a == "yes":
             add(m, q, "person", "a person said it goes through this floor's slab", at, doubt=doubt)
         elif a == "no":
-            stays(m, "a person said it does not go through this floor's slab", settled=True)
+            stays(m, "a person said it does not go through this floor's slab", settled=True, said="no")
         else:
             ask.append({"id": qid, "text": f"Does the {_name(m)} go through the {_slab(floor)}?", "why": text, "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in at], "answer": None, "tags": list(m.tags),
                         "service": m.service, "looks": [_mark_shown(S, m, floor, at)]})
@@ -1716,7 +1726,7 @@ def _ends(ends: List[_Mark], answers: dict, floor: str, add, stays, ask, what: s
         elif a[0] == "yes":
             add(m, None, "person", "the plan draws a pipe end here without a tag; a person said it goes through this floor's slab", m.at)
         else:
-            stays(m, "a person said it does not go through this floor's slab", settled=True)
+            stays(m, "a person said it does not go through this floor's slab", settled=True, said="no")
 
 
 def _slab(floor: str) -> str:
@@ -2204,7 +2214,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
                         "hole": hole, "passes": {"status": "asked" if x["basis"] == "person" else "proven", "basis": x["basis"], "text": x["text"],
                                                   "from_above": floor, "from_below": below if q is not None else None},
                         "dims": dims, "dims_why": why, "tolerance_in": tol, "source": {"sheet": m.sheet, "at_sheet_pt": [round(v, 2) for v in m.sheet_at], "below_sheet": q.sheet if q else None},
-                        **({"ended": ended} if ended else {}), **({"whole": dict(drops)} if drops else {}), **({"drop_said": x["drop_said"]} if x.get("drop_said") else {}), "in_opening": bool(inside), "trouble": [], "confirm": confirm, "doubt": [c for c in ([apart] if apart else []) + doubt]})
+                        **({"ended": ended} if ended else {}), **({"whole": dict(drops)} if drops else {}), **({"drop_said": x["drop_said"]} if x.get("drop_said") else {"drop_on": on} if (on := _drop_on(m)) else {}), "in_opening": bool(inside), "trouble": [], "confirm": confirm, "doubt": [c for c in ([apart] if apart else []) + doubt]})
     sleeves = NO.keep(sleeves, answers, floor, ppi)
     _probably(no, sleeves, ppi)
     ask = _questions(ask, sleeves, rule, S, floor)

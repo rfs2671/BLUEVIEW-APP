@@ -22,7 +22,7 @@ Only water and gas come to a fixture from above. The DROP of a drain runs from t
 
     settle(S)  -> the rows of the set take the answer with them: "drops_end" (the lines without a hole: lib.plan_sleeve_sizes reads no way in them), "drops_said"
                   ({line: the words for it}), "drops_open" ({line: why its hole is to be confirmed}), "drops_short" ({line: the same in a few words}), "drops_by" ({line: the sheets that
-                  show its end}), "drops_drawn" ({line: the riser diagrams that alone take it through}) and "drops_ask" (the lines a person can settle). Returns every drop, with what was looked at.
+                  show its end}), "drops_on" ({line: what shows that it goes on through the slab}), "drops_drawn" ({line: the riser diagrams that alone take it through}) and "drops_ask" (the lines a person can settle). Returns every drop, with what was looked at.
 
 Pure: a set of rows in, plain data out."""
 from __future__ import annotations
@@ -818,7 +818,7 @@ def _others_go_down(row: Dict[str, Any]) -> bool:
 
 
 #: what `settle` writes on a row, each time anew
-_SETTLED = ("drops_end", "drops_said", "drops_called", "drops_by", "drops_open", "drops_short", "drops_ask", "drops_drawn")
+_SETTLED = ("drops_on", "drops_end", "drops_said", "drops_called", "drops_by", "drops_open", "drops_short", "drops_ask", "drops_drawn")
 
 
 def _own_circles(row_: Sequence[Any], r: Dict[str, Any], line: str, service: str) -> List[Any]:
@@ -859,7 +859,7 @@ def settle(S, readings: Optional[Sequence[dict]] = None, tag_of=None, reach_in: 
         """`tags`: what the riser is called; `named`: every number its tag prints, which is what it is looked for by."""
         k = (floor, str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or r.get("stack_at") or ()), tuple(sorted(tags)), tuple(drops_of(r)))
         if k not in done:
-            ends, said_, called, open_, short_, by_, ask_, drawn, notes = [], {}, [], {}, {}, {}, [], {}, {}
+            ends, said_, called, open_, short_, by_, ask_, drawn, notes, on_ = [], {}, [], {}, {}, {}, [], {}, {}, {}
             if floor not in have:
                 have[floor] = numbers_on(S, floor, tag_of)
             beside = r["drops_beside"] if "drops_beside" in r else _others_go_down(r)          # (a row whose order is known has its own line only)
@@ -888,9 +888,11 @@ def settle(S, readings: Optional[Sequence[dict]] = None, tag_of=None, reach_in: 
                     called += [line] if x["state"] == "called" else []
                 elif x["state"] == "open":
                     open_[line], short_[line] = x["said"], x["short"]
-                elif not low["up"]:
-                    drawn[line] = dia["sheets"]
-            done[k] = {"drops_beside": beside, "drops_note": notes, **({"drops_end": ends, "drops_said": said_, "drops_called": called, "drops_by": by_} if ends else {}), **({"drops_open": open_, "drops_short": short_} if open_ else {}), **({"drops_ask": ask_} if ask_ else {}), **({"drops_drawn": drawn} if drawn else {})}
+                else:
+                    on_[line] = on_words(x)
+                    if not low["up"]:
+                        drawn[line] = dia["sheets"]
+            done[k] = {"drops_beside": beside, "drops_note": notes, **({"drops_end": ends, "drops_said": said_, "drops_called": called, "drops_by": by_} if ends else {}), **({"drops_open": open_, "drops_short": short_} if open_ else {}), **({"drops_ask": ask_} if ask_ else {}), **({"drops_drawn": drawn} if drawn else {}), **({"drops_on": on_} if on_ else {})}
         return done[k]
 
     for floor, ms in S.marks.items():
@@ -963,7 +965,7 @@ def of_the_set(pages: Sequence[dict]) -> Dict[str, Any]:
 
 def stamp(rows: Sequence[Dict[str, Any]], risers: Any = None, scales: Any = None, titles: Optional[Dict[str, str]] = None, sets: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """The rows of the pipe step, with "drop" on a circle that has no hole on any floor the row is for: {"line", "service", "state", "why"}, "state" as `settle` says it ("ends", or "called"
-    where one of its floors is). Such a pipe runs from the ceiling of its floor to the fixture, and through no slab. This is what the drawings alone say, when they are read; what the finished
+    where one of its floors is), and with "drop_goes_on" (the words for it) on one that the drawings show going on through every such floor. A drop that ends runs from the ceiling of its floor to the fixture, and through no slab. This is what the drawings alone say, when they are read; what the finished
     sleeve drawing says of a pipe later, with a row's own circles and a person's answers, goes before it in the takeoff, the clash list and the 3D (lib.plan_drops_told).
     `sets`: {set: `of_the_set`}. `risers()`: lib.plan_riser_sizes.read of the riser sheets, and `scales(page ids)`: {architect's page id: points an inch}; both asked for only when a drop is there."""
     todo = [(i, r, d[0]) for i, r in enumerate(rows) for d in [_pure(r)] if d]
@@ -982,11 +984,20 @@ def stamp(rows: Sequence[Dict[str, Any]], risers: Any = None, scales: Any = None
                 got[(x["page"], where(x["note_at"]), tag, x["line"])][x["floor"]] = x
         for i, r, (line, sv) in (t for t in todo if t[1].get("track") == track):
             by = got.get((str(r.get("plumbing_page_id")), where(r.get("tag_at")), r["tag_id"], line)) or {}
-            if by and set(floors_of(r)) <= set(by) and all(x["state"] in NO_HOLE for x in by.values()):
+            if by and set(floors_of(r)) <= set(by) and all(x["state"] == "through" for x in by.values()):
+                out[i] = dict(r, drop_goes_on="; ".join(dict.fromkeys(on_words(x) for x in by.values())))
+            elif by and set(floors_of(r)) <= set(by) and all(x["state"] in NO_HOLE for x in by.values()):
                 why, called = list(dict.fromkeys(pf["why"] for x in by.values() for pf in (x["proofs"][-1:] if x["state"] == "ends" else x["proofs"][1:2]))), any(x["state"] == "called" for x in by.values())
                 out[i] = dict(r, drop={"line": line, "service": sv, "state": "called" if called else "ends", "why": f"{r.get('plumbing_sheet')} says \"{line}\", and {' and '.join(why)}: "
                                        + ("it is taken to end at the fixture, to be checked" if called else "it comes down from the ceiling and ends at the fixture")})
     return out
+
+
+def on_words(x: Dict[str, Any]) -> str:
+    """What shows that a drop goes on through the slab: a plan under it, riser diagrams, or both."""
+    low, dia = x["shown"]["plan"], x["shown"]["diagrams"]
+    by = ([f"{low['plan']} says \"{low['line']}\" under it"] if low else []) + ([f"riser diagram{'s' if len(dia) > 1 else ''} {_and(dia)} draw{'' if len(dia) > 1 else 's'} it through this floor"] if dia else [])
+    return f"{x['sheet']} says \"{x['line']}\", and {' and '.join(by) or 'the drawings take it on'}: it goes on through the floor"
 
 
 def mislabeled(x: Dict[str, Any]) -> str:
