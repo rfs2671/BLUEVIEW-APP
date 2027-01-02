@@ -222,4 +222,6 @@ checklists for each MR.14 sub-commit (4a, 4b, 4c, 5). Specifically:
 
 ## License
 
-MIT
+Proprietary. Copyright (c) 2026 LeveLog. All rights reserved.
+No part of this repository may be copied, used or distributed without
+written permission. See [LICENSE](LICENSE).
