@@ -2296,6 +2296,11 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
              *((ln.sizes, ln.numbers) if any(x.numbers for x in trades.get(trade, [])) else ()))
             for ln in trades.get(trade, [])])
     tr = None if picked else takeoff.trades
+
+    def total_not_settled(t) -> str:
+        """as its own lines are held, where it has lines of its own: an item that no such sheet shows stays settled, as on the first page"""
+        its = [l for l in tr.lines if (l.trade, l.item, l.track) == (t.trade, t.item, t.track)]
+        return next(filter(None, (not_settled(l, l.sheet) for l in its)), "") if its else _pl.twice_said(takeoff.not_read, t.trade, None, t.track)
     extra_refused: List[tuple] = []
     if tr is not None:
         from lib import plan_takeoff_trades as _tt
@@ -2306,7 +2311,7 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
                                                                                  (l.status, l.method, l.source, l.evidence, l.note))) for l in tr.lines if l.trade == t])
         ws = wb.create_sheet(details(TOTALS_SHEET))
         sheet(ws, _TOTAL_COLUMNS, [
-            (t.trade, t.item, t.basis, t.track, _num(t.qty), t.unit, t.parts, _pl.twice_said(takeoff.not_read, t.trade, None, t.track) or t.missing or "nothing withheld")
+            (t.trade, t.item, t.basis, t.track, _num(t.qty), t.unit, t.parts, total_not_settled(t) or t.missing or "nothing withheld")
             for t in tr.totals])
         ws = wb.create_sheet(details(OPENINGS_SHEET))
         sheet(ws, _OPENING_COLUMNS, [

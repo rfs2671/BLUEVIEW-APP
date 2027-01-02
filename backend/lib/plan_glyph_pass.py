@@ -302,10 +302,10 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                          "page_number": page.get("page_number"), "step": what,
                          "why": f"{sheet_name(page)}: {WHAT[what]}", "error": None})
 
-    for page, its in paired.get("drawn_twice") or []:
+    for page, its, on in paired.get("drawn_twice") or []:
         # a sheet that is read, and has a part of a floor on it twice: its numbers stand, and none of them is settled
         failures.append({"sheet": page.get("sheet_number"), "file_name": page.get("file_name"), "page_number": page.get("page_number"),
-                         "step": TWICE, "floors": list(its), "why": f"{sheet_name(page)}: {drawn_twice(its)}", "error": None})
+                         "step": TWICE, "floors": list(its), "on": list(on), "why": f"{sheet_name(page)}: {drawn_twice(its)}", "error": None})
 
     door = {"inches": None, "doors": {}, "why": "no door schedule in the set"}
     tell(progress, "stage", stage="door")
@@ -647,13 +647,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     if typical:
         for group in (rows, areas, walls, stairs, opening["rows"]):
             mark_typical(group, typical)
-    # (who counts these rows without the take-off's own words gives no number: plan_floor_once.drawn_twice)
-    from lib.plan_floor_once import DRAWN_TWICE
-    twice = {p.get("page_id") or (p.get("file_id"), p.get("page_number")): drawn_twice(its, f"sheet {sheet_name(p)}") for p, its in paired.get("drawn_twice") or []}
-    for r in (*rows, *opening["rows"]) if twice else ():
-        said = twice.get(r.get("page_id") or (r.get("file_id"), r.get("page_number")))
-        if said and isinstance(r.get("payload"), dict):
-            r["payload"][DRAWN_TWICE] = said
+    mark_drawn_twice((*rows, *opening["rows"]), paired.get("drawn_twice") or [])
     for i, r in enumerate(rows):
         r["ordinal"] = i
         r.setdefault("payload", {})["track"] = track
@@ -779,6 +773,17 @@ def _lines_of(pg) -> List[Dict[str, Any]]:
     return ps.text_lines(getattr(pg, "directed_word_boxes", None) or [])
 
 
+def mark_drawn_twice(rows: Sequence[Dict[str, Any]], twice: Sequence[tuple]) -> None:
+    """Every row of a sheet with part of a floor on it twice says so: who counts these rows without the take-off's own words gives no number
+    (plan_floor_once.drawn_twice)."""
+    from lib.plan_floor_once import DRAWN_TWICE
+    said = {p.get("page_id") or (p.get("file_id"), p.get("page_number")): drawn_twice(its, f"sheet {sheet_name(p)}") for p, its, _on in twice}
+    for r in rows if said else ():
+        why = said.get(r.get("page_id") or (r.get("file_id"), r.get("page_number")))
+        if why and isinstance(r.get("payload"), dict):
+            r["payload"][DRAWN_TWICE] = why
+
+
 def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]]]":
     """(the architectural plans to read alone, paired with the multi-floor
     sheets resolved). A sheet naming several floors is read for its
@@ -797,7 +802,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
     framed: List[Dict[str, Any]] = []
     refused = list(paired["refused"])
     not_apart: List[tuple] = []             # (sheet, the step that says why): its drawings are not told apart
-    twice: List[tuple] = []                 # (sheet, floors): read, and part of them is on it twice
+    twice: List[tuple] = []                 # (sheet, floors, every floor of the sheet): read, and part of `floors` is on it twice
 
     mech_in = [*(paired.get("unpaired_mech") or []), *(m for _a, m in paired.get("pairs") or [])]
     floors_of = lambda q: (q.get("sheet_reading") or {}).get("levels") or roles.title_levels(q.get("sheet_title"))      # noqa: E731
@@ -817,7 +822,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             log.info("the drawings of %s were not looked at: %r", p.get("sheet_number"), e)
             return [], []
         if floors:
-            twice.append((p, floors))
+            twice.append((p, floors, list(dict.fromkeys([*map(str, floors_of(p) or []), *floors]))))
         return vps, more
 
     def frame_ok(p, pg=None):
@@ -956,7 +961,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             out = [a for a in out if a is not mine[0]]
             unpaired = [x for x in unpaired if x is not m]
     return out, dict(paired, pairs=pairs, refused=refused, unpaired_mech=unpaired, not_apart=not_apart,
-                     drawn_twice=[(p, f) for p, f in twice if any(p is q for q in walls_of) or not any(p is q for q, _w, _r in refused)]), framed
+                     drawn_twice=[(p, f, on) for p, f, on in twice if any(p is q for q in walls_of) or not any(p is q for q, _w, _r in refused)]), framed
 
 
 def _no_units(why: str) -> Dict[str, Any]:

@@ -7,6 +7,7 @@ both given to the first. And a floor drawn twice on one sheet, its reflected cei
 Every sheet here is made in code: outlines, captions and a scale under each."""
 from __future__ import annotations
 
+import copy
 import itertools
 import os
 import sys
@@ -197,7 +198,7 @@ MAY_BE_ANOTHER_PART = ["3RD FLOOR PLAN - EAST", "3RD FLOOR PLAN PART B", "3RD FL
 
 
 def held(got):
-    return [(str(p["sheet_number"]), list(f)) for p, f in got[1]["drawn_twice"]]
+    return [(str(p["sheet_number"]), list(f)) for p, f, _on in got[1]["drawn_twice"]]
 
 
 def as_it_is(got):
@@ -250,7 +251,7 @@ def test_a_part_drawn_again_that_is_not_told_apart_is_held(monkeypatch, captions
     sheet = one_drawing(*captions)
     alone, paired, _ = GP.resolve_arch_only(D.pair_plan_sheets([row("A-101.00", "1ST FLOOR PLAN", 1)]), GP.masked(lambda p: sheet))
     assert len(alone) == 1 and alone[0]["sheet_number"] == "A-101.00" and not paired["refused"]
-    assert [f for _p, f in paired["drawn_twice"]] == ([floors] if floors else [])
+    assert [f for _p, f, _on in paired["drawn_twice"]] == ([floors] if floors else [])
 
 
 @pytest.mark.parametrize("pair,twice", [(("3RD FLOOR PLAN - TOWER A", "3RD FLOOR PLAN - TOWER B"), True), (("3RD FLOOR PLAN EAST", "3RD FLOOR PLAN WEST"), True), (("3RD FLOOR PLAN", "TYPICAL STAIR SECTION"), False),
@@ -278,7 +279,7 @@ def test_a_typical_floor_beside_its_ceiling_plan():
 def test_two_floors_each_with_its_ceiling_plan():
     got = read(*FIRST, ("A-103.00", "3RD & 4TH FLOOR PLANS", ["3RD FLOOR PLAN", "4TH FLOOR PLAN", "3RD FLOOR REFLECTED CEILING PLAN"]))
     assert not refused(got) and counted(got) == {("A", "1"): 1, ("M", "1"): 1, ("A", "3"): 1, ("A", "4"): 1}
-    assert held(got) == [("A-103.00", ["3"])]
+    assert held(got) == [("A-103.00", ["3"])] and got[1]["drawn_twice"][0][2] == ["3", "4"]
     # the third floor is read from both its drawings, and the fourth from its own alone
     by = {q["sheet_reading"]["level"]: q for q in got[0] if "103" in q["sheet_number"]}
     left = [min(v["viewport_bbox"][0] for v in by.values())]
@@ -319,6 +320,76 @@ def test_the_lines_of_such_a_sheet_keep_their_number_and_say_why_they_are_open()
     both = P.plain(E.Takeoff(lines, [], not_read=H.unread_list([item("A-101.00"), dict(item("A-102.00"), subject=f"{I.TWICE} SET.pdf p2", floors=["2"])]))).rows
     d1 = next(r for r in both if r.what.startswith("D1"))
     assert "Part of floors 1 and 2 is drawn twice on these sheets" in d1.checked_text and "(sheets A-101.00 and A-102.00)" in d1.checked_text and d1.qty == 5
+
+
+def test_every_floor_of_such_a_sheet_is_held():
+    """(a sheet of floors 1 and 2 with the first drawn twice: the line says which floor is there twice, and the second floor's number is not settled either)"""
+    from lib import plan_takeoff_export as E, plan_takeoff_plain as P
+    lines = [a_line("Doors & windows", "D1", 9, "A-101.00, A-103.00"), *(a_line("Doors & windows", "D1", n, s, level=f) for n, s, f in ((3, "A-101.00", "1ST FLOOR PLAN"), (2, "A-101.00", "2ND FLOOR PLAN"), (4, "A-103.00", "3RD FLOOR PLAN"))),
+             a_line("Doors & windows", "D2", 2, "A-101.00"), a_line("Doors & windows", "D2", 2, "A-101.00", level="2ND FLOOR PLAN")]
+    failure = {"sheet": "A-101.00", "file_name": "SET.pdf", "page_number": 9, "step": I.TWICE, "floors": ["1"], "on": ["1", "2"], "why": f"A-101.00: {I.drawn_twice(['1'])}"}
+    rows = {r.what.split(" ")[0]: r for r in P.plain(E.Takeoff(lines, [], not_read=H.unread_list(H.sheets_not_read({"filed": {"sheet_failures": [failure]}})))).rows}
+    assert P.floor_cells(rows["D1"], ["1", "2", "3"])[:3] == ["3 so far, not settled", "2 so far, not settled", 4]
+    assert not rows["D2"].checked and rows["D2"].qty == 2 and "Part of the 1st floor is drawn twice on this sheet" in rows["D2"].checked_text
+
+
+def test_the_first_page_the_details_and_the_assistant_say_the_same_of_every_line_of_such_a_sheet(monkeypatch):
+    """One sheet of the 1st and 2nd floor with the 1st drawn twice, and the roof on a sheet of its own: one set of rows, given three ways."""
+    import io
+    import openpyxl
+    from lib import plan_takeoff_export as E, plan_takeoff_plain as P
+    from tests import test_count_questions as Q, test_the_assistant_says_the_takeoffs_count as A, test_two_drawing_tracks as T
+    monkeypatch.setitem(Q.TITLES, "102", "SECOND FLOOR HVAC PLANS")
+    first, second, roof = Q.rows_of("filed", "100", [(200, 200), (500, 200), (200, 500)]), Q.rows_of("filed", "102", [(900, 300), (900, 600)]), Q.rows_of("filed", "105", [(300, 300)])
+    for r in second:
+        r.update(page_id=first[0]["page_id"], page_number=1, sheet_number="M-100.00 [level 2]")
+    for r in first:
+        r.update(sheet_number="M-100.00 [level 1]")
+    sheet = {"page_id": first[0]["page_id"], "file_id": "f-mh", "file_name": "MECH.pdf", "page_number": 1, "sheet_number": "M-100.00"}
+
+    def three(twice):
+        rows = T._numbered(copy.deepcopy([*first, *second, *roof]))
+        GP.mark_drawn_twice(rows, twice)
+        pages = sorted({r["page_id"] for r in rows})
+        recs = [*rows, Q.census("family", pages, len(rows), "filed", family=Q.FAM, tags=["WH-1"], qty={"WH-1": "6"}), Q.census("refusals", pages, 0, "filed")]
+        for r in rows:
+            r["payload"]["tag_printed"] = True
+        failures = [{"sheet": p["sheet_number"], "file_name": "MECH.pdf", "page_number": 1, "step": I.TWICE, "floors": f, "on": on, "why": f"{p['sheet_number']}: {I.drawn_twice(f)}"} for p, f, on in twice]
+        tk = E.build(recs, [], {}, not_read=H.unread_list(H.sheets_not_read({"filed": {"sheet_failures": failures}})))
+        item = next(r for r in P.plain(tk).rows if "WH-1" in r.what)
+        page = dict(zip(("1", "2", "roof"), P.floor_cells(item, ["1", "2", "Roof"])))
+        ws = next(w for w in openpyxl.load_workbook(io.BytesIO(E.write(tk))) if w.title == E.details("Equipment"))
+        lines = [dict(zip([c.value for c in ws[4]], r)) for r in ws.iter_rows(min_row=5, values_only=True)]
+        chat = A.Chat(recs)
+        return item, page, [ln for ln in lines if "WH-1" in " ".join(map(str, ln.values()))], chat, chat.ask("WH-1")
+
+    item, page, lines, chat, shown = three([])
+    assert item.checked and item.qty == 6 and list(page.values()) == [3, 2, 1] and not any("not settled" in str(ln) for ln in lines)
+    assert "not settled" not in shown and "no settled number" not in shown and chat.sent("There are 6 WH-1.")[1] == "grounded"
+
+    item, page, lines, chat, shown = three([(sheet, ["1"], ["1", "2"])])
+    say = "art of the 1st floor is drawn twice on"
+    assert not item.checked and item.qty == 6 and say in item.checked_text and page == {"1": "3 so far, not settled", "2": "2 so far, not settled", "roof": 1}
+    of = lambda words: [ln for ln in lines if words in str(ln).upper()]      # noqa: E731
+    for its in (of("FIRST FLOOR"), of("SECOND FLOOR"), of("'BUILDING'")):
+        assert len(its) == 1 and "not settled" in str(its[0]) and say in str(its[0]), lines
+    assert len(of("ROOF")) == 1 and "not settled" not in str(of("ROOF")[0]), lines
+    assert "WH-1: no settled number" in shown and say in shown
+    for text in ("There are 6 WH-1.", "WH-1: at least 6.", "The first floor has 3 WH-1.", "The second floor has 2 WH-1."):
+        assert chat.sent(text)[1] != "grounded", text
+
+
+def test_a_total_is_held_as_its_own_lines_are():
+    import io
+    import openpyxl
+    from lib import plan_takeoff_export as E, plan_takeoff_trades as TT
+    line = lambda item, sheet: TT.TLine(**{**dict.fromkeys(TT.TLine._fields, ""), **TT.TLine._field_defaults, "trade": TT.WALLS, "item": item, "sheet": sheet, "track": "filed", "qty": 10.0, "unit": "LF"})      # noqa: E731
+    totals = [TT.Total(TT.WALLS, item, "length", "filed", 10.0, "LF", 1, "") for item in ("P1", "P2")]
+    tk = E.Takeoff([], [], trades=TT.Result([line("P1", "A-101.00"), line("P2", "A-102.00")], [], totals, []),
+                   not_read=H.unread_list(H.sheets_not_read({"filed": {"sheet_failures": [{"sheet": "A-101.00", "file_name": "SET.pdf", "page_number": 9, "step": I.TWICE, "floors": ["1"], "why": I.drawn_twice(["1"])}]}})))
+    ws = openpyxl.load_workbook(io.BytesIO(E.write(tk)))[E.details(E.TOTALS_SHEET)]
+    said = {r[1]: str(r) for r in ws.iter_rows(min_row=5, values_only=True)}
+    assert "not settled" in said["P1"] and "drawn twice" in said["P1"] and "not settled" not in said["P2"]
 
 
 def test_the_pass_writes_the_sheet_and_its_floors_for_the_takeoff():

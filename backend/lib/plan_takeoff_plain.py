@@ -1037,9 +1037,10 @@ def _twice_hits(u: dict, trade: str, sheets: Optional[Sequence[str]], sk: str) -
     trade, and a trade that has no sheet of its own among them."""
     from lib import plan_sheet_kind as K
     code = {TRADE_NAME[k]: set(v) for k, v in _TAKEN_FROM.items()}.get(TRADE_NAME.get(trade, trade), set())
-    of = lambda sheet: set(K.disciplines_of({"sheet_number": str(sheet or "").split(" [level")[0]}))      # noqa: E731
+    bare = lambda sheet: str(sheet or "").split(" [level")[0]      # noqa: E731  (a line of a sheet of several floors names its plan: "A-101.00 [level 2]")
+    of = lambda sheet: set(K.disciplines_of({"sheet_number": bare(sheet)}))      # noqa: E731
     own = of(u["sheet"])
-    if which_set(u.get("track") or "filed") != sk or sheets is not None and str(u["sheet"]) not in sheets:
+    if which_set(u.get("track") or "filed") != sk or sheets is not None and bare(u["sheet"]) not in map(bare, sheets):
         return False
     return not own & {"A", "M", "P", "S"} or bool(own & code) or sheets is not None and not any(of(x) & code for x in sheets)
 
@@ -1059,13 +1060,14 @@ def twice_said(not_read: Sequence[dict], trade: str, sheets: Optional[str], trac
 
 def _drawn_twice(rows: List["Item"], not_read: Sequence[dict], lines: Sequence[Any] = ()) -> Tuple[List["Item"], List["NotChecked"]]:
     """A SHEET WITH PART OF A FLOOR ON IT TWICE IS COUNTED, AND NOTHING COUNTED ON IT IS SETTLED: the number stays, can be too high, and says
-    why (lib.plan_sheet_roles.drawn_again). The sheet's own trade, and what another trade counted on this sheet without a sheet of its own."""
+    why (lib.plan_sheet_roles.drawn_again). The sheet's own trade, and what another trade counted on this sheet without a sheet of its own. Every floor of the sheet (`on`): the drawing
+    that stands beside another floor's may be that one's."""
     from lib.plan_isolation import drawn_twice
     rows, out = list(rows), []
     on_row: Dict[int, List[dict]] = defaultdict(list)
     for u in not_read:
         sk, floors = which_set(u.get("track") or "filed"), u.get("floors") or []
-        here = {_row_floor(f) for f in floors}
+        here = {_row_floor(f) for f in u.get("on") or floors}
         hit = {TRADE_NAME[k] for k in _TAKEN_FROM if _twice_hits(u, k, None, sk)}
         hit |= {TRADE_NAME.get(ln.trade, ln.trade) for ln in lines if which_set(getattr(ln, "track", None) or ln.set_label) == sk
                 and _twice_hits(u, ln.trade, [x.strip() for x in str(getattr(ln, "sheets", "") or "").split(",")], sk)}
