@@ -1,0 +1,404 @@
+"""WHICH FLOORS A PLAN STANDS FOR IS DECIDED IN ONE PLACE, WHOEVER THE SHEET IS PAIRED WITH (2027-01-01).
+
+An architect's sheet TYPICAL 3RD-7TH FLOOR PLAN was counted for each of its floors when it stood alone, and once, as final, when a mechanical
+sheet carried its number: the pair was made from the number and its title's floors were dropped. Two floors side by side on one sheet were
+both given to the first. And a floor drawn twice on one sheet, its reflected ceiling plan beside its plan, had every door and wall twice.
+
+Every sheet here is made in code: outlines, captions and a scale under each."""
+from __future__ import annotations
+
+import itertools
+import os
+import sys
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+os.environ.setdefault("DB_NAME", "smoke_test")
+os.environ.setdefault("JWT_SECRET", "smoke_test_secret")
+os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
+
+import _generated_plan_set as gen  # noqa: E402
+from lib import plan_derive as D  # noqa: E402
+from lib import plan_glyph_pass as GP  # noqa: E402
+from lib import plan_isolation as I  # noqa: E402
+from lib import plan_set_health as H  # noqa: E402
+from lib import plan_sheet_roles as R  # noqa: E402
+
+
+class Pg(gen.FakePage):
+    rotation, _box, frame_refusal, frame_shift, path, page_number = 0, None, None, None, "", 1
+
+    def close(self):
+        pass
+
+
+def drawn(*captions, wide=630, high=405):
+    """a sheet with one outlined plan for each caption, side by side, its caption and its scale under it"""
+    pg = Pg()
+    gen.title_block(pg)
+    for i, text in enumerate(captions):
+        x, y = 150 + i * (wide + 120), 300
+        for d in (0, 6):
+            pg.poly("A-WALL", [(x + d, y + d), (x + wide - d, y + d), (x + wide - d, y + high - d), (x + d, y + high - d)])
+        for k in range(1, 5):
+            pg.line("A-WALL", (x + k * wide / 5, y + 6), (x + k * wide / 5, y + high - 6))
+        pg.words(text, x + 60, y + high + 45)
+        pg.words("SCALE: 1/8\" = 1'-0\"", x + 60, y + high + 60)
+    for d in pg.drawings:
+        xs, ys = zip(*(p for it in d["items"] for p in it[1:]))
+        d["rect"] = (min(xs), min(ys), max(xs), max(ys))
+    return pg
+
+
+def row(number, title, k):
+    return {"sheet_number": number, "sheet_title": title, "page_number": k, "page_id": f"pg{k}", "_id": f"pg{k}", "file_id": "f1", "file_name": "SET.pdf",
+            "discipline": {"A": "AR", "M": "ME", "P": "PL", "S": "ST", "E": "EL", "F": "FP"}[number[0]]}
+
+
+def read(*sheets):
+    """`sheets`: (number, title) of a sheet with that one drawing, or (number, title, [captions]). -> the pass's own reading of which drawing stands for which floor"""
+    rows = [row(s[0], s[1], k) for k, s in enumerate(sheets, 1)]
+    pages = {f"pg{k}": drawn(*(s[2] if len(s) > 2 else [s[1]])) for k, s in enumerate(sheets, 1)}
+    alone, paired, _framed = GP.resolve_arch_only(D.pair_plan_sheets(rows), GP.masked(lambda p: pages[p["page_id"]]))
+    return alone, paired
+
+
+def floors_of(q):
+    r = q.get("sheet_reading") or {}
+    return q.get("typical_levels") or ([r["level"]] if r.get("level") else None) or R.title_levels(q.get("printed_sheet_title") or q["sheet_title"])
+
+
+def counted(got):
+    """{(trade, floor): how many drawings are counted for it}"""
+    alone, paired = got
+    used = [*alone, *(x for pair in paired["pairs"] for x in pair), *paired["unpaired_mech"]]
+    return Counter((str(q["sheet_number"])[0], f) for q in used for f in floors_of(q))
+
+
+def refused(got):
+    return {str(p["sheet_number"]): why for p, why, _role in got[1]["refused"]}
+
+
+FIRST = [("A-101.00", "1ST FLOOR PLAN"), ("M-101.00", "1ST FLOOR MECHANICAL PLAN")]
+ONE_TO_SEVEN = {**{("A", str(f)): 1 for f in (1, 3, 4, 5, 6, 7)}, **{("M", str(f)): 1 for f in (1, 3, 4, 5, 6, 7)}}
+
+
+# ── a typical floor, whoever carries its number ─────────────────────────────
+
+@pytest.mark.parametrize("title,floors", [("TYPICAL 3RD-7TH FLOOR", "34567"), ("3RD & 4TH FLOOR", "34"), ("3RD, 4TH AND 5TH FLOOR", "345"), ("3RD THRU 6TH FLOOR", "3456")])
+@pytest.mark.parametrize("partner", [(), ("M",), ("P",), ("S",), ("E",), ("F",), ("M", "P"), ("M", "P", "S", "E", "F"), ("P", "S", "E", "F")])
+def test_a_typical_plan_is_every_floor_of_its_title(title, floors, partner):
+    trade = {"M": "MECHANICAL", "P": "PLUMBING", "S": "FRAMING", "E": "ELECTRICAL", "F": "SPRINKLER"}
+    sheets = [*FIRST, ("A-103.00", f"{title} PLAN"), *((f"{'FP' if t == 'F' else t}-103.00", f"{title} {trade[t]} PLAN") for t in partner)]
+    for order in (sheets, sheets[::-1]):
+        got = read(*order)
+        want = {("A", "1"): 1, ("M", "1"): 1, **{("A", f): 1 for f in floors}, **({("M", f): 1 for f in floors} if "M" in partner else {})}
+        assert counted(got) == want and not refused(got)
+
+
+def test_the_pair_their_number_says_is_kept_and_both_carry_the_floors():
+    alone, paired = read(*FIRST, ("A-103.00", "TYPICAL 3RD-7TH FLOOR PLAN"), ("M-103.00", "TYPICAL 3RD-7TH FLOOR MECHANICAL PLAN"))
+    assert not alone and not paired["unpaired_mech"]
+    a, m = next(p for p in paired["pairs"] if p[0]["sheet_number"] == "A-103.00")
+    assert a["typical_levels"] == m["typical_levels"] == list("34567") and not m.get("generic_numbering")
+    assert GP.typical_pages([a]) == {"pg3": list("34567")}        # (every door, window, wall and room row of it says so: mark_typical)
+    from lib import plan_emit
+    got = plan_emit.glyph_rows({"records": [{"tag": "EF-1", "glyph_status": "resolved"}]}, mech=m, arch=a, family="FANS", pass_key="k", units={}, widest_door={})
+    assert got[0]["payload"]["typical_levels"] == list("34567")
+
+
+def test_a_mechanical_plan_of_one_of_the_floors_is_of_that_floor_alone():
+    sheets = [*FIRST, ("A-103.00", "TYPICAL 3RD-7TH FLOOR PLAN"), ("M-103.00", "3RD FLOOR MECHANICAL PLAN")]
+    got = read(*sheets)
+    assert counted(got) == {**{k: v for k, v in ONE_TO_SEVEN.items() if k[0] == "A"}, ("M", "1"): 1, ("M", "3"): 1}
+    rows = [row(*s[:2], k) for k, s in enumerate(sheets, 1)]
+    said = [x for x in H.title_items(rows, [("filed", rows)]) if x["trades"] == ["M"]]
+    assert ["4" in x["floors"] and "7" in x["floors"] and "3" not in x["floors"] and "No mechanical plan is used for floors" in x["detail"] for x in said] == [True]
+
+
+def test_an_architects_plan_of_one_of_the_floors_is_of_that_floor_alone():
+    sheets = [*FIRST, ("A-103.00", "3RD FLOOR PLAN"), ("M-103.00", "TYPICAL 3RD-7TH FLOOR MECHANICAL PLAN")]
+    assert counted(read(*sheets)) == {**{k: v for k, v in ONE_TO_SEVEN.items() if k[0] == "M"}, ("A", "1"): 1, ("A", "3"): 1}
+    rows = [row(*s[:2], k) for k, s in enumerate(sheets, 1)]
+    assert [x["trades"] for x in H.title_items(rows, [("filed", rows)]) if "floors" in x["detail"] and "7" in x["detail"]] == [["A"]]
+
+
+def test_a_typical_mechanical_plan_with_no_partner_is_every_floor_of_its_title():
+    got = read(*FIRST, ("M-103.00", "TYPICAL 3RD-7TH FLOOR MECHANICAL PLAN"))
+    assert {f for t, f in counted(got) if t == "M"} == set("134567")
+
+
+def test_one_floor_is_never_in_two_mechanical_plans():
+    got = read(*FIRST, ("A-103.00", "3RD-7TH FLOOR PLAN"), ("M-103.00", "3RD-7TH FLOOR MECHANICAL PLAN"), ("M-104.00", "4TH FLOOR MECHANICAL PLAN"))
+    assert counted(got)[("M", "4")] == 1 and "M-104.00 is a plan of some of these floors too" in refused(got)["M-103.00"]
+
+
+def test_a_typical_title_on_the_sheet_and_another_under_the_drawing_is_refused_by_name():
+    got = read(*FIRST, ("A-103.00", "3RD-7TH FLOOR PLAN", ["3RD-6TH FLOOR PLAN"]), ("M-103.00", "3RD-7TH FLOOR MECHANICAL PLAN"))
+    assert "A-103.00" in refused(got) and ("A", "3") not in counted(got) and got[1]["not_apart"]
+
+
+# ── equal numbers are a hint, the floors decide ─────────────────────────────
+
+def test_equal_numbers_of_two_floors_are_no_pair():
+    got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN"), ("M-103.00", "CELLAR MECHANICAL PLAN"))
+    assert counted(got) == {("A", "1"): 1, ("M", "1"): 1, ("A", "3"): 1, ("M", "cellar"): 1}
+    assert [(a["sheet_number"], m["sheet_number"]) for a, m in got[1]["pairs"]] == [("A-101.00", "M-101.00")]
+
+
+@pytest.mark.parametrize("title", ["MECHANICAL SCHEDULES", "MECHANICAL NOTES & LEGEND", "MECHANICAL DETAILS"])
+def test_a_schedule_of_the_same_number_is_no_partner_and_no_plan(title):
+    got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN"), ("M-103.00", title, []))
+    assert counted(got) == {("A", "1"): 1, ("M", "1"): 1, ("A", "3"): 1} and not refused(got)
+
+
+def test_a_mechanical_plan_that_names_no_floor_is_not_guessed_beside_a_typical_one():
+    got = read(*FIRST, ("A-103.00", "3RD-7TH FLOOR PLAN"), ("M-103.00", "MECHANICAL FLOOR PLAN"))
+    assert "names no floor" in refused(got)["M-103.00"] and {f for t, f in counted(got) if t == "A"} == set("134567")
+
+
+@pytest.mark.parametrize("a,m", [("3RD FLOOR PLAN", "3RD FLOOR MECHANICAL PLAN"), ("3RD FLOOR PLAN", "MECHANICAL PLAN"), ("", "3RD FLOOR MECHANICAL PLAN"),
+                                 ("ROOF PLAN", "ROOF MECHANICAL PLAN"), ("ROOF AND BULKHEAD PLAN", "ROOF MECHANICAL PLAN"), ("ROOF PLAN", "ROOF & BULKHEAD MECHANICAL PLAN")])
+def test_a_pair_of_one_floor_goes_on_as_it_was(a, m):
+    rows = [row(*s, k) for k, s in enumerate([*FIRST, ("A-103.00", a), ("M-103.00", m)], 1)]
+    assert [(x is rows[2], y is rows[3]) for x, y in D.pair_plan_sheets(rows)["pairs"] if x["sheet_number"] == "A-103.00"] == [(True, True)]
+    got = read(*FIRST, ("A-103.00", a or "PLAN", [a or "PLAN"]), ("M-103.00", m))
+    assert ("A-103.00", "M-103.00") in [(x["sheet_number"], y["sheet_number"]) for x, y in got[1]["pairs"]]
+
+
+# ── two floors on one sheet ─────────────────────────────────────────────────
+
+def test_two_floors_side_by_side_are_two_floors_with_a_partner_as_without():
+    sheet = ("A-103.00", "3RD & 4TH FLOOR PLANS", ["3RD FLOOR PLAN", "4TH FLOOR PLAN"])
+    for more in ([], [("M-103.00", "3RD & 4TH FLOOR MECHANICAL PLANS", ["3RD FLOOR MECHANICAL PLAN", "4TH FLOOR MECHANICAL PLAN"])]):
+        got = read(*FIRST, sheet, *more)
+        assert [(q["sheet_number"], floors_of(q)) for q in got[0] if "103" in q["sheet_number"]] == [("A-103.00 [level 3]", ["3"]), ("A-103.00 [level 4]", ["4"])]
+        assert set(refused(got)) == ({"M-103.00"} if more else set())       # (its marks are read off the whole sheet: named, never given to one floor)
+
+
+def test_two_floors_on_the_architects_sheet_and_one_on_the_other():
+    got = read(*FIRST, ("A-103.00", "3RD & 4TH FLOOR PLANS", ["3RD FLOOR PLAN", "4TH FLOOR PLAN"]), ("M-103.00", "3RD FLOOR MECHANICAL PLAN"), ("M-104.00", "4TH FLOOR MECHANICAL PLAN"))
+    assert counted(got) == {("A", "1"): 1, ("M", "1"): 1, **{(t, f): 1 for t in "AM" for f in "34"}} and not refused(got)
+
+
+# ── one floor drawn twice on one sheet ──────────────────────────────────────
+
+AGAIN = ["3RD FLOOR REFLECTED CEILING PLAN", "REFLECTED CEILING PLAN", "3RD FLOOR FINISH PLAN", "3RD FLOOR FURNITURE PLAN", "3RD FLOOR DEMOLITION PLAN", "EXISTING 3RD FLOOR PLAN",
+         "ENLARGED 3RD FLOOR PLAN", "3RD FLOOR PARKING LAYOUT", "3RD FLOOR DIMENSION PLAN", "3RD FLOOR PLAN EAST"]
+
+
+@pytest.mark.parametrize("second", AGAIN)
+@pytest.mark.parametrize("first_drawn", [True, False])
+@pytest.mark.parametrize("partner", [True, False])
+def test_the_floors_own_plan_is_read_and_the_other_drawing_left_out(second, first_drawn, partner):
+    caps = ["PROPOSED 3RD FLOOR PLAN", second]
+    sheets = [*FIRST, ("A-103.00", "3RD FLOOR PLAN", caps if first_drawn else caps[::-1]), *([("M-103.00", "3RD FLOOR MECHANICAL PLAN")] if partner else [])]
+    got = read(*sheets)
+    assert not refused(got) and counted(got)[("A", "3")] == 1
+    q = next(x for x in [*got[0], *(a for a, _m in got[1]["pairs"])] if "103" in x["sheet_number"])
+    assert q["drawn_again"] == [second] and q["sheet_number"] == "A-103.00 [level 3]"
+    pg = GP.masked(lambda p: drawn(*sheets[2][2]))(q)
+    words = " ".join(w[0] for w in pg.directed_word_boxes)
+    assert "PROPOSED" in words and len(pg.drawings) < len(drawn(*caps).drawings) - 5
+
+
+def held(got):
+    return [(str(p["sheet_number"]), list(f)) for p, f in got[1]["drawn_twice"]]
+
+
+@pytest.mark.parametrize("pair", [("3RD FLOOR PLAN - OPTION A", "3RD FLOOR PLAN - OPTION B"), ("3RD FLOOR PLAN", "3RD FLOOR PLAN"), ("3RD FLOOR PLAN", "3RD FLOOR PLAN TOWER B")])
+@pytest.mark.parametrize("partner", [True, False])
+def test_two_drawings_of_a_floor_that_nobody_can_choose_between_keep_their_count_and_settle_nothing(pair, partner):
+    got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN", list(pair)), *([("M-103.00", "3RD FLOOR MECHANICAL PLAN")] if partner else []))
+    assert counted(got)[("A", "3")] == 1 and counted(got)[("M", "3")] == int(partner) and not refused(got) and not got[1].get("not_apart")
+    q = next(x for x in [*got[0], *(a for a, _m in got[1]["pairs"])] if "103" in x["sheet_number"])
+    assert held(got) == [("A-103.00", ["3"])] and q["sheet_number"] == "A-103.00" and not q.get("viewport_bbox")
+
+
+def test_the_walls_of_a_sheet_that_is_no_floors_plan_are_held_too():
+    """(titled OPTION A, it is not used as the floor's plan, and its walls are read all the same)"""
+    got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN - OPTION A", ["3RD FLOOR PLAN - OPTION A", "3RD FLOOR PLAN - OPTION B"]))
+    assert "A-103.00" in refused(got) and held(got) == [("A-103.00", ["3"])]
+    got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN - OPTION A"))
+    assert "A-103.00" in refused(got) and not held(got)
+
+
+def one_drawing(*captions):
+    """a sheet whose drawings run into each other, so that they are read as one"""
+    pg = drawn(captions[0], wide=1500, high=405)
+    for k, text in enumerate(captions[1:], 1):
+        pg.words(text, 210 + 500 * k, 750)
+        pg.words("SCALE: 1/8\" = 1'-0\"", 210 + 500 * k, 765)
+    return pg
+
+
+@pytest.mark.parametrize("captions,floors", [(["1ST FLOOR PLAN", "1ST FLOOR PARKING LAYOUT"], ["1"]), (["1ST FLOOR", "1ST FLOOR PARKING"], ["1"]), (["1ST FLOOR PLAN", "1ST FLOOR LOBBY SECTION"], None),
+                                             (["1ST FLOOR PLAN", "STAIR A PLAN"], None), (["1ST FLOOR PLAN - TOWER A", "1ST FLOOR PLAN - TOWER B"], None)])
+def test_a_part_drawn_again_that_is_not_told_apart_is_held(monkeypatch, captions, floors):
+    sheet = one_drawing(*captions)
+    alone, paired, _ = GP.resolve_arch_only(D.pair_plan_sheets([row("A-101.00", "1ST FLOOR PLAN", 1)]), GP.masked(lambda p: sheet))
+    assert len(alone) == 1 and alone[0]["sheet_number"] == "A-101.00" and not paired["refused"]
+    assert [f for _p, f in paired["drawn_twice"]] == ([floors] if floors else [])
+
+
+@pytest.mark.parametrize("pair", [("3RD FLOOR PLAN - TOWER A", "3RD FLOOR PLAN - TOWER B"), ("3RD FLOOR PLAN EAST", "3RD FLOOR PLAN WEST"), ("3RD FLOOR PLAN", "TYPICAL STAIR SECTION"),
+                                  ("3RD FLOOR PLAN", "SITE PLAN"), ("3RD FLOOR PLAN", "3RD FLOOR BATHROOM ELEVATIONS")])
+def test_two_places_are_not_one_floor_drawn_twice(pair):
+    got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN", list(pair)), ("M-103.00", "3RD FLOOR MECHANICAL PLAN"))
+    a, _m = next(p for p in got[1]["pairs"] if p[0]["sheet_number"] == "A-103.00")
+    assert not a.get("viewport_bbox") and not refused(got)
+
+
+def test_a_roof_beside_the_roof_with_its_bulkhead_is_two_places():
+    for partner in ([], [("M-105.00", "ROOF MECHANICAL PLAN")]):
+        got = read(*FIRST, ("A-105.00", "ROOF AND BULKHEAD PLAN", ["ROOF PLAN", "ROOF AND BULKHEAD PLAN"]), *partner)
+        assert not any(q.get("drawn_again") for q in [*got[0], *(a for a, _m in got[1]["pairs"])])
+        assert not held(got)
+
+
+def test_a_typical_floor_beside_its_ceiling_plan():
+    for more in ([], [("M-103.00", "TYPICAL 3RD-7TH FLOOR MECHANICAL PLAN")]):
+        got = read(*FIRST, ("A-103.00", "TYPICAL 3RD-7TH FLOOR PLAN", ["TYPICAL 3RD-7TH FLOOR PLAN", "TYPICAL 3RD-7TH FLOOR REFLECTED CEILING PLAN"]), *more)
+        assert not refused(got) and {f for (t, f), n in counted(got).items() if t == "A" and n == 1} == set("134567")
+        q = next(x for x in [*got[0], *(a for a, _m in got[1]["pairs"])] if "103" in x["sheet_number"])
+        assert q["typical_levels"] == list("34567") and q["viewport_bbox"] and q["sheet_number"] == "A-103.00"
+
+
+def test_two_floors_each_with_its_ceiling_plan():
+    got = read(*FIRST, ("A-103.00", "3RD & 4TH FLOOR PLANS", ["3RD FLOOR PLAN", "4TH FLOOR PLAN", "3RD FLOOR REFLECTED CEILING PLAN"]))
+    assert not refused(got) and counted(got) == {("A", "1"): 1, ("M", "1"): 1, ("A", "3"): 1, ("A", "4"): 1}
+
+
+def test_a_mechanical_sheet_that_shows_its_floor_twice_settles_nothing():
+    for a in ([], [("A-103.00", "3RD FLOOR PLAN")]):
+        got = read(*FIRST, *a, ("M-103.00", "3RD FLOOR MECHANICAL PLANS", ["3RD FLOOR DUCT PLAN", "3RD FLOOR PIPING PLAN"]))
+        assert counted(got)[("M", "3")] == 1 and not refused(got) and held(got) == [("M-103.00", ["3"])] and counted(got)[("A", "3")] == len(a)
+
+
+def a_line(trade, tag, qty, sheets, *, unit="ea", level="", **k):
+    from lib import plan_takeoff_export as E
+    return E.Line(trade, {"Doors & windows": "DOOR SCHEDULE", "Equipment": "FAN SCHEDULE"}.get(trade, trade), tag, "Floor" if level else "Building", level, qty, unit, "DOB Filed", sheets, "", "", "", **k)
+
+
+def test_the_lines_of_such_a_sheet_keep_their_number_and_say_why_they_are_open():
+    from lib import plan_takeoff_export as E, plan_takeoff_plain as P
+    lines = [a_line("Doors & windows", "D1", 5, "A-101.00, A-102.00"), a_line("Doors & windows", "D1", 3, "A-101.00", level="1ST FLOOR PLAN"), a_line("Doors & windows", "D1", 2, "A-102.00", level="2ND FLOOR PLAN"),
+             a_line("Doors & windows", "D2", 4, "A-102.00"), a_line("Doors & windows", "D2", 4, "A-102.00", level="2ND FLOOR PLAN"),
+             a_line("Equipment", "EF-1", 2, "A-101.00, M-101.00"), a_line("Equipment", "EF-1", 2, "A-101.00, M-101.00", level="1ST FLOOR PLAN")]
+    item = lambda sheet: {"kind": H.SHEET_NOT_READ, "sheet": sheet, "track": "filed", "subject": f"{I.TWICE} SET.pdf p1", "detail": f"{sheet}: {I.drawn_twice(['1'])}", "floors": ["1"]}      # noqa: E731
+    say = "Part of the 1st floor is drawn twice on this sheet, so some of these may be counted twice"
+    rows = lambda *sheets: {r.what.split(" ")[0]: r for r in P.plain(E.Takeoff(lines, [], not_read=H.unread_list([item(s) for s in sheets]))).rows}      # noqa: E731
+    before, a, m = rows(), rows("A-101.00"), rows("M-101.00")
+    assert all(r.checked for r in before.values()) and len(before) == 3, before
+    for got, open_ in ((a, {"D1"}), (m, {"EF-1"})):
+        assert {k for k, r in got.items() if not r.checked} == open_
+        for k in open_:
+            r = got[k]
+            assert r.qty == before[k].qty and say in r.checked_text and "counted so far, not settled" in r.checked_text and "at least" not in r.checked_text.lower()
+            assert P.floor_cells(r, ["1", "2"])[0].endswith("so far, not settled")
+    assert P.floor_cells(a["D1"], ["1", "2"])[1] == 2        # (the floor that is drawn once stands)
+    none = P.Item("filed", "Doors and windows", "D9 door", None, "each", False, "Not counted for the whole building - the roof not read", (("1", 1), ("2", 4)), not_counted=("Roof",))
+    got = P._drawn_twice([none], H.unread_list([item("A-101.00")]))[0][0]
+    assert P.floor_cells(got, ["1", "2"]) == ["1 so far, not settled", 4, P.NOT_COUNTED_CELL] and got.why.startswith(none.why) and say in got.why
+    both = P.plain(E.Takeoff(lines, [], not_read=H.unread_list([item("A-101.00"), dict(item("A-102.00"), subject=f"{I.TWICE} SET.pdf p2", floors=["2"])]))).rows
+    d1 = next(r for r in both if r.what.startswith("D1"))
+    assert "Part of floors 1 and 2 is drawn twice on these sheets" in d1.checked_text and "(sheets A-101.00 and A-102.00)" in d1.checked_text and d1.qty == 5
+
+
+def test_the_pass_writes_the_sheet_and_its_floors_for_the_takeoff():
+    item = H.sheets_not_read({"filed": {"sheet_failures": [{"sheet": "A-101.00", "file_name": "SET.pdf", "page_number": 9, "step": I.TWICE, "floors": ["1"], "why": f"A-101.00: {I.drawn_twice(['1'])}"}]}})
+    assert H.unread_list(item)[0]["floors"] == ["1"] and H.unread_list(item)[0]["step"] == I.TWICE
+    assert [I.drawn_twice(f).split(" is ")[0] for f in (["3"], ["3", "4"], ["roof"])] == ["part of the 3rd floor", "part of floors 3 and 4", "part of the roof"]
+
+
+# ── whatever the titles, no sheet is read twice for a floor ─────────────────
+
+def test_no_floor_is_read_twice_whatever_carries_the_number():
+    titles = ["1ST FLOOR", "2ND FLOOR", "3RD-5TH FLOOR", "TYPICAL 2ND & 3RD FLOOR", "ROOF", ""]
+    for a2, a3, m2, m3 in itertools.product(titles[1:5], titles[2:], titles[1:], titles[2:]):
+        sheets = [*FIRST, ("A-102.00", f"{a2} PLAN"), ("A-103.00", f"{a3} PLAN".strip()), ("M-102.00", f"{m2} MECHANICAL PLAN".strip()), ("M-103.00", f"{m3} MECHANICAL PLAN".strip())]
+        got = read(*sheets)
+        twice = {k: n for k, n in counted(got).items() if n > 1}
+        assert not {k for k in twice if k[0] == "A"}, (sheets, twice)
+        assert not {k for k in twice if k[0] == "M"} or a_claim(sheets), (sheets, twice)
+        ids = [q["page_id"] for q in [*got[0], *(x for p in got[1]["pairs"] for x in p), *got[1]["unpaired_mech"], *(p for p, _w, _r in got[1]["refused"])] if not q.get("viewport_bbox")]
+        assert len(ids) == len(set(ids)), sheets
+
+
+def a_claim(sheets):
+    """two mechanical sheets titled for the same one floor: two plans of it (ducts and pipes) are usual, and the schedule's count tells"""
+    one = [R.title_levels(t) for n, t, *_ in sheets if n[0] == "M"]
+    return any(x == y for x, y in itertools.combinations(one, 2) if x)
+
+
+# ── what hangs on a sheet of several drawings ───────────────────────────────
+
+BESIDE = ("A-101.00", "1ST AND 2ND FLOOR PLANS", ["1ST FLOOR PLAN", "2ND FLOOR PLAN"])
+
+
+@pytest.mark.parametrize("step", ["walls", "stairs"])
+@pytest.mark.parametrize("partner", [True, False])
+def test_the_walls_and_stairs_of_every_floor_on_a_sheet_are_read(monkeypatch, step, partner):
+    """(only the first plan of a page was read: the second floor's walls were missing, and the total was final)"""
+    from lib import plan_stairs, plan_walls
+    pages = {"pg1": drawn(*BESIDE[2]), "pg2": drawn("1ST FLOOR MECHANICAL PLAN")}
+    opener = GP.masked(lambda p: pages[p["page_id"]])
+    rows = [row(*BESIDE[:2], 1), *([row("M-101.00", "1ST FLOOR MECHANICAL PLAN", 2)] if partner else [])]
+    alone, paired, _ = GP.resolve_arch_only(D.pair_plan_sheets(rows), opener)
+    plans = [*alone, *(a for a, _m in paired["pairs"])]
+    assert len(plans) == 2
+    seen = []
+    monkeypatch.setattr(plan_walls, "floor_walls", lambda pg, **_k: seen.append(tuple(pg.keep_bbox)) or {"refusal": "not read here"})
+    monkeypatch.setattr(plan_stairs, "read_page", lambda pg: seen.append(tuple(pg.keep_bbox)) or {})
+    monkeypatch.setattr(plan_stairs, "stair_rows", lambda *_a, **_k: [])
+    floors = [{"arch_p": p} for p in plans]
+    for _twice in (floors, [*floors, *floors]):           # (and no plan is read twice)
+        seen.clear()
+        GP.floor_wall_rows(_twice, opener) if step == "walls" else plan_stairs.floor_stair_rows(_twice, opener)
+        assert sorted(seen) == sorted(tuple(p["viewport_bbox"]) for p in plans)
+
+
+@pytest.mark.parametrize("captions,plans", [
+    (["3RD FLOOR PLAN"], []),
+    (["3RD FLOOR PLAN", "3RD FLOOR REFLECTED CEILING PLAN"], [("3", "3RD FLOOR PLAN")]),
+    (["3RD FLOOR REFLECTED CEILING PLAN", "3RD FLOOR PLAN"], [("3", "3RD FLOOR PLAN")]),
+    (["1ST FLOOR PLAN", "2ND FLOOR PLAN"], [("1", "1ST FLOOR PLAN"), ("2", "2ND FLOOR PLAN")]),
+    (["1ST FLOOR PLAN", "1ST FLOOR REFLECTED CEILING PLAN", "2ND FLOOR PLAN", "2ND FLOOR REFLECTED CEILING PLAN"], [("1", "1ST FLOOR PLAN"), ("2", "2ND FLOOR PLAN")])])
+def test_the_3d_opens_the_same_drawing_the_floor_was_read_from(captions, plans):
+    from lib import plan_model3d_views as V
+    wide = 630 if len(captions) < 3 else 330
+    sheet = drawn(*captions, wide=wide)
+    assert [(p["level"], p["title"]) for p in V.drawn_on(sheet)] == plans
+    title = "1ST AND 2ND FLOOR PLANS" if len(plans) == 2 else "3RD FLOOR PLAN"
+    alone, paired, _ = GP.resolve_arch_only(D.pair_plan_sheets([row("A-103.00", title, 1)]), GP.masked(lambda p: sheet))
+    assert len(alone) == max(1, len(plans))
+    for p in alone:
+        v = V.view_of(p["sheet_number"])
+        assert (v is None) == (not plans)
+        if v:
+            its = V.Views(lambda _p: sheet)(p)
+            assert (tuple(its.keep_bbox), sorted(map(tuple, its._others))) == (tuple(p["viewport_bbox"]), sorted(map(tuple, p["viewport_others"])))
+
+
+# ── a person's answers ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("sheets,same", [
+    ([("A-103.00", "3RD FLOOR PLAN"), ("M-103.00", "3RD FLOOR MECHANICAL PLAN")], True),
+    ([("A-103.00", "TYPICAL 3RD-7TH FLOOR PLAN"), ("M-103.00", "TYPICAL 3RD-7TH FLOOR MECHANICAL PLAN")], True),
+    ([("A-103.00", "TYPICAL 3RD-7TH FLOOR PLAN"), ("M-103.00", "3RD FLOOR MECHANICAL PLAN")], True),
+    ([("A-103.00", "ROOF AND BULKHEAD PLAN"), ("M-103.00", "ROOF MECHANICAL PLAN")], True),
+    ([("A-103.00", "3RD FLOOR PLAN", ["3RD FLOOR PLAN", "3RD FLOOR REFLECTED CEILING PLAN"]), ("M-103.00", "3RD FLOOR MECHANICAL PLAN")], False),
+    ([("A-103.00", "3RD AND 4TH FLOOR PLANS", ["3RD FLOOR PLAN", "4TH FLOOR PLAN"]), ("M-103.00", "3RD FLOOR MECHANICAL PLAN")], False)])
+def test_an_answer_keeps_its_place_where_the_plan_is_still_one_sheet(sheets, same):
+    """An answer hangs on the set, the sheet's number, the page and the place. Sheets that paired by their number keep all four; only a sheet
+    now read one drawing at a time has another number behind it, and is asked again (what was counted on it was wrong)."""
+    from lib import plan_sheet_check, plan_spot_questions as Q
+    ids = lambda number: (plan_sheet_check.check_id("p", "filed", number, Q.page_hash("h", 1)), Q.group_id("p", "filed", number, "D1", Q.page_hash("h", 1)))      # noqa: E731
+    alone, paired = read(*sheets)
+    mine = [q for q in [*alone, *(a for a, _m in paired["pairs"])] if q["page_id"] == "pg1"]
+    assert mine and all((ids(q["sheet_number"]) == ids("A-103.00")) == same for q in mine)

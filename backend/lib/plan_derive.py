@@ -193,6 +193,31 @@ def _readable(title) -> str:
     return readable(title)
 
 
+def one_floor_pair(arch: Sequence[str], mech: Sequence[str]) -> bool:
+    """May two sheets of one number go on as one floor's pair by their titles alone? Both name the same one floor, or one of them names
+    none, or the roof with what stands on it. A sheet of several floors is first asked which floors it draws
+    (plan_glyph_pass.resolve_arch_only), whoever its partner is: paired as it was, a typical floor was counted once."""
+    from lib.plan_sheet_roles import _ROOFTOP
+    if set(arch) | set(mech) <= _ROOFTOP:
+        return True
+    return max(len(arch), len(mech)) < 2 and not (arch and mech and arch != mech)
+
+
+def _floors_words(levels: Sequence[str]) -> str:
+    from lib.plan_set_health import floors_said
+    return floors_said(levels) if levels else "no floor"
+
+
+def _by_its_floors(m: dict, info: dict, why: str, seq: str) -> dict:
+    """A mechanical plan with no partner of its own floor, or none yet: with its reading when it names several floors, or other floors than
+    the sheet of its number, so that it is counted for the floors it names and for no other."""
+    from lib import plan_sheet_roles as _roles
+    if not why and one_floor_pair((), info["levels"]):
+        return m
+    q = _roles._with(m, m["sheet_number"], info, level=info["levels"][0] if len(info["levels"]) == 1 else None)
+    return dict(q, **({"pair_number": seq, "sheet_scope_why": f"{m['sheet_number']} has no architectural partner: {why}"} if why else {}))
+
+
 def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     """{"pairs": [(arch, mech)], "refused": [(page, reason, role)],
     "unpaired_mech": [mech]}.
@@ -302,21 +327,31 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
         info = (reading.get(id(a[0])) or _sr.classify_sheet(a[0])) if a else {}
         several_floors = bool(a) and not info["levels"] and re.search(r"\bFLOOR\s+PLANS\b", _readable(a[0].get("sheet_title")), re.I)
         not_a = bool(a and m) and not _may_be_an_architects_plan(a[0])
-        if a and m and not not_a and not info.get("serves") and not several_floors:
+        # EQUAL NUMBERS ARE A HINT, THE FLOORS DECIDE: a schedule or a notes sheet is no floor's mechanical plan
+        m_info = _sr.classify_sheet(m[0]) if m else {}
+        if m and not m_info["plan"] and not m_info["levels"] and title_says_no_plan(m[0].get("sheet_title")):
+            m, not_a = [], False
+        one_floor = not (a and m) or one_floor_pair(info["levels"], m_info["levels"])
+        if a and m and not not_a and not info.get("serves") and not several_floors and one_floor:
             pairs.append((a[0], m[0]))
         elif not_a:
             why = f"{a[0]['sheet_number']} carries its number and is no plan of a floor (its title is {a[0].get('sheet_title')!r})"
             refused.append((a[0], f"{why}: it is not paired with {m[0]['sheet_number']}", ROLE_ARCHITECTURAL))
             unpaired_mech.append(dict(m[0], sheet_scope_why=f"{m[0]['sheet_number']} has no architectural partner: {why}"))
         elif a:
-            unpaired_mech += m
+            if m and not one_floor and not m_info["levels"]:
+                refused.append((m[0], f"{m[0]['sheet_number']} ({m[0].get('sheet_title')}) names no floor, and {a[0]['sheet_number']} of its number is the plan "
+                                      f"of {_floors_words(info['levels'])}: which of them it shows is not known", ROLE_MECHANICAL))
+                m = []
+            unpaired_mech += [_by_its_floors(p, m_info, f"{p['sheet_number']} is titled for {_floors_words(m_info['levels'])} and "
+                                             f"{a[0]['sheet_number']} for {_floors_words(info['levels'])}", seq) for p in m]
             # A PARTNER ONLY PLACES MECHANICAL SYMBOLS. A floor plan without
             # one is still read for its walls, doors, windows and areas.
             why = floor_reason(a[0].get("sheet_title"))
             if info["plan"] and len(info["levels"]) == 1:
                 alone.append(_sr._with(a[0], a[0]["sheet_number"], info, level=info["levels"][0]))
             elif info["plan"] and info["levels"]:          # several floors: its drawings are told apart
-                several.append(_sr._with(a[0], a[0]["sheet_number"], info))
+                several.append(dict(_sr._with(a[0], a[0]["sheet_number"], info), **({"pair_number": seq} if m else {})))
             elif several_floors:
                 refused.append((a[0], f"{a[0]['sheet_number']} ({a[0].get('sheet_title')}) draws several floors on one sheet and its "
                                       "title does not say which", ROLE_ARCHITECTURAL))
@@ -328,7 +363,7 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                 refused.append((a[0], f"{a[0]['sheet_number']} has no mechanical "
                                       f"partner M-{seq}", ROLE_ARCHITECTURAL))
         elif m:
-            unpaired_mech.append(m[0])
+            unpaired_mech.append(_by_its_floors(m[0], m_info, "", seq))
     out = {"pairs": pairs, "refused": refused, "unpaired_mech": unpaired_mech}
     if alone or several:
         out["arch_only"], out["multi_level"] = alone, several

@@ -536,6 +536,77 @@ def one_roof_drawing(info: Dict[str, Any], sheet_viewports: Sequence[Any]) -> Tu
     return "roof", ""
 
 
+#: a caption that speaks of the floor and draws no plan of it
+_NO_PLAN_DRAWN = re.compile(r"\b(?:ELEVATIONS?|SECTIONS?|DETAILS?|SCHEDULES?|DIAGRAMS?|RISERS?|NOTES?|LEGENDS?|SYMBOLS?|ISOMETRIC|AXONOMETRIC)\b", re.I)
+_A_DRAWN_PLAN = re.compile(r"\b(?:PLANS?|LAYOUTS?|RCP|FLOORS?|FLRS?)\b", re.I)
+#: two buildings, or two parts of a floor, laid out alike: each is drawn once
+_A_PLACE = re.compile(r"\b(?:BUILDING|BLDG|TOWER|WING|HOUSE|BLOCK|LOT|PART|AREA|ZONE|SECTOR|SIDE)S?\b\.?\s*(?:NO\.?|#)?\s*(?:[A-Z]|\d{1,3}|I{2,3}|ONE|TWO|THREE|FOUR)\b"
+                      r"|\b(?:NORTH|SOUTH|EAST|WEST|FRONT|REAR|LEFT|RIGHT)(?:ERN)?\b", re.I)
+
+
+def drawn_again(levels: Sequence[str], sheet_viewports: Sequence[Any], page_w: float, page_h: float, captions: Sequence[str] = ()) -> Tuple[List[Any], str, List[str]]:
+    """(the drawings that show a floor of this sheet a second time, "", its floors) - the reflected ceiling plan beside the floor plan, the
+    existing beside the proposed - or ([], why, floors) when two drawings are of one floor and which one is its plan, or where the one ends
+    and the other begins, is not known. `captions`: every caption with a scale on the sheet, whether or not its drawing was told apart.
+
+    ONE FLOOR, ONE PLAN, for two drawings of one sheet as for two sheets (floor_claims): the same words say which is the floor's own plan
+    (plan_sheet_kind.preferred). A door drawn in both is one door, and so is a wall. `levels`: the floors the sheet is titled for. A caption
+    that names no floor is this sheet's floor again only when its words say it never is a floor's plan ("REFLECTED CEILING PLAN").
+    The east and the west half, tower A and tower B, the roof and the roof with its bulkhead are two places: nothing is drawn twice."""
+    from lib import plan_sheet_kind as K
+
+    def plan_of(title: str) -> frozenset:
+        """the floors of which a drawing with this caption is a plan"""
+        if not title or _NO_PLAN_DRAWN.search(title) or not _A_DRAWN_PLAN.search(title):
+            return frozenset()
+        of = frozenset(title_levels(title))
+        if not of and len(levels) == 1 and re.search(r"\b(?:CEILINGS?|RCP|FINISH(?:ES)?|FURNITURE|DEMOLITION|DEMO)\b", title, re.I):
+            of = frozenset(levels)
+        return of
+
+    def one_place(a: str, b: str) -> List[str]:
+        """the floors that both captions show, [] when they are two places"""
+        of, of_b = plan_of(a), plan_of(b)
+        both = of & of_b
+        if not both or of != of_b and not any(x.isdigit() for x in both):        # (the roof, and the roof with its bulkhead)
+            return []
+        here, there = ({m.group(0).upper() for m in _A_PLACE.finditer(t)} for t in (a, b))
+        return [] if here and there and here != there else sorted(both)
+
+    drawn = [(v, v.title.strip()) for v in sheet_viewports if getattr(v, "note", None) is not None and plan_of((getattr(v, "title", "") or "").strip())]
+    again: List[Any] = []
+    floors: List[str] = []
+    for i, (v, title) in enumerate(drawn):
+        for w, other in drawn[i + 1:]:
+            both = one_place(title, other)
+            if not both or any(x is v or x is w for x in again):
+                continue
+            floors += [f for f in both if f not in floors]
+            kept = K.preferred([{"sheet_number": "a drawing", "sheet_title": t, "v": x} for x, t in ((v, title), (w, other))])
+            if len(kept) != 1:
+                return [], (f"the drawings titled {title!r} and {other!r} are both of {'this floor' if len(both) == 1 else 'these floors'}, and which of "
+                            "them is its plan is not said: what is in both would be counted twice"), floors
+            again.append(w if kept[0]["v"] is v else v)
+    left = [v for v, _t in drawn if not any(v is x for x in again)]
+    for v in [*again, *(left if again else ())]:
+        b = v.drawing_bbox
+        if str(getattr(v, "refusal", None) or "").startswith("no drawing found") or (b[2] - b[0]) >= 0.9 * page_w and (b[3] - b[1]) >= 0.9 * page_h:
+            return [], f"the floor is drawn twice on it, and the drawing titled {v.title!r} is not told apart from the rest of the sheet", floors
+    for v in again:
+        for w in left:
+            a, b = v.drawing_bbox, w.drawing_bbox
+            if min(a[2], b[2]) - max(a[0], b[0]) > 1 and min(a[3], b[3]) - max(a[1], b[1]) > 1:
+                return [], f"the floor is drawn twice on it, and the drawings titled {w.title!r} and {v.title!r} are not told apart", floors
+    # two captions in ONE drawing as it was read: where the one ends and the other begins is not known
+    own = [str(t).strip() for t in captions if plan_of(str(t).strip()) and not any(str(t).strip() == d for _v, d in drawn)]
+    for i, a in enumerate(own):
+        for b in [*own[i + 1:], *(t for _v, t in drawn if a not in map(str.strip, t.split(" / ")))]:          # (a drawing with both captions has both in its title)
+            both = one_place(a, b)
+            if both:
+                return [], f"{a!r} and {b!r} are both of one floor and their drawings are not told apart: what is in both would be counted twice", both
+    return again, "", floors
+
+
 def typical_label(levels: Sequence[str]) -> str:
     """The words every figure read from a typical-floor sheet carries."""
     return "typical floor - drawn once, counted for floors " + ", ".join(str(l) for l in levels)

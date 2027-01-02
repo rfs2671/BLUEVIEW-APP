@@ -25,6 +25,7 @@ from lib.plan_printed_count import AGAIN as _DRAWN_AGAIN, SAID as _SAID
 from lib import plan_floor_order as FO
 from lib import plan_light_said as _pls
 from lib import plan_takeoff_pipes as _pipes, plan_words as _W
+from lib.plan_isolation import TWICE
 from lib.plan_text import SHEET_LEAD
 
 SET_NAME = {"filed": "City-filed drawings", "latest": "Latest drawings"}
@@ -1030,6 +1031,50 @@ def _sheets_said(sheets: Sequence[str]) -> str:
     return f"sheet {its[0]}" if len(its) == 1 else f"sheets {', '.join(its[:-1])} and {its[-1]}"
 
 
+def _drawn_twice(rows: List["Item"], not_read: Sequence[dict], lines: Sequence[Any] = ()) -> Tuple[List["Item"], List["NotChecked"]]:
+    """A SHEET WITH PART OF A FLOOR ON IT TWICE IS COUNTED, AND NOTHING COUNTED ON IT IS SETTLED: the number stays, can be too high, and says
+    why (lib.plan_sheet_roles.drawn_again). The sheet's own trade, and what another trade counted on this sheet without a sheet of its own."""
+    from lib import plan_sheet_kind as K
+    from lib.plan_isolation import drawn_twice
+    rows, out = list(rows), []
+    on_row: Dict[int, List[dict]] = defaultdict(list)
+    code = {TRADE_NAME[k]: v for k, v in _TAKEN_FROM.items()}
+    of = lambda sheet: set(K.disciplines_of({"sheet_number": str(sheet or "").split(" [level")[0]}))      # noqa: E731
+    for u in not_read:
+        sk, own, floors = which_set(u.get("track") or "filed"), of(u["sheet"]), u.get("floors") or []
+        here = {_row_floor(f) for f in floors}
+        hit = {t for t, its in code.items() if not own & {"A", "M", "P", "S"} or own & set(its)}
+        for ln in lines:
+            sheets = [x.strip() for x in str(getattr(ln, "sheets", "") or "").split(",")]
+            trade = TRADE_NAME.get(ln.trade, ln.trade)
+            if str(u["sheet"]) in sheets and which_set(getattr(ln, "track", None) or ln.set_label) == sk and not any(of(x) & set(code.get(trade, "")) for x in sheets):
+                hit.add(trade)
+        touched = []
+        for i, r in enumerate(rows):
+            at = [f for f, _q in r.floors if f in here]
+            if r.set_key != sk or r.trade not in hit or (not at if r.floors and here else r.qty is None):
+                continue
+            on_row[i].append(dict(u, at=at or sorted(here)))
+            touched.append(r.trade)
+        places = tuple((sk, t) for t in dict.fromkeys(touched)) or ((sk, next((t for t in TRADE_NAME.values() if t in hit), NO_TRADE)),)
+        out.append(NotChecked(sk, ", ".join(t for _s, t in places), f"sheet {u['sheet']}: {drawn_twice(floors)}", 1, kind="named", noun=("sheet", "sheets"), places=places))
+    for i, us in on_row.items():
+        r, at = rows[i], [f for u in us for f in u["at"]]
+        said = drawn_twice(list(dict.fromkeys(f for u in us for f in u.get("floors") or [])), "this sheet" if len(us) == 1 else "these sheets")
+        said = f"{said[:1].upper()}{said[1:]} ({_sheets_said([u['sheet'] for u in us])})"
+        before = (_open_reason(r) if r.so_far or " - " in r.minimum_why else r.minimum_why or AT_LEAST_WHY.split(" - ", 1)[1]) if r.minimum else "" if r.checked else r.why
+        why = "; ".join(x.rstrip(".") for x in (said, before) if x)
+        if r.qty is None:                       # (no number for the building already, for a reason of its own: the floor's number is held)
+            rows[i] = r._replace(so_far=tuple(dict.fromkeys([*r.so_far, *at])), unfinished=tuple(dict.fromkeys([*r.unfinished, *at])),
+                                 why="; ".join(x.rstrip(".") for x in (r.why, said) if x), minimum_why=f"Counted so far, not settled: {said}")
+            continue
+        # (as where a person says that walls are wrong: it can be too high as well as too low, so it is never "at least")
+        rows[i] = r._replace(checked=False, minimum=True, exact="", why="", what=r.what.removesuffix(AT_LEAST_NAME), so_far=tuple(dict.fromkeys([*r.so_far, *at])),
+                             unfinished=tuple(dict.fromkeys([*r.unfinished, *(f for f in at if f in dict(r.floors))])),
+                             minimum_why=f"No, {_fmt(r.qty)} {'' if r.unit == 'each' else r.unit + ' '}counted so far, not settled: {why}")
+    return rows, out
+
+
 def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["Item"], List["NotChecked"]]:
     """A SHEET NOT READ IS NAMED WHERE THE TOTAL IS: every number it could have added to is "at least", and the trade's
     left-out list names it. The ledger's sheets (lib.plan_sheet_ledger) say which trades they may leave short, and their
@@ -1810,7 +1855,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                              minimum_why=("" if not short else f"At least this much - {t.missing}" if columns else _risers_missing(tr, t)), **by))
     riser_rows, riser_left, riser_look = _pipes.items(getattr(takeoff, "pipes", ()), which_set)
     rows += riser_rows
-    rows, unread = _with_unread(rows, getattr(takeoff, "not_read", ()) or ())
+    twice = [u for u in getattr(takeoff, "not_read", ()) or () if u.get("step") == TWICE]
+    rows, unread = _with_unread(rows, [u for u in getattr(takeoff, "not_read", ()) or () if u.get("step") != TWICE])
+    rows, again = _drawn_twice(rows, twice, takeoff.lines)
+    unread += again
     rows = _with_title_only(rows, getattr(takeoff, "title_only", ()) or ())
     order = {v: i for i, v in enumerate(TRADE_NAME.values())}
     rank = {k: i for i, k in enumerate(SET_ORDER)}
