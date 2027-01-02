@@ -364,10 +364,11 @@ def build_page_index(source: Any, page_index: int, own_sheet: Optional[str] = No
     """The index of one page (0-based `page_index`) of a PDF path / bytes / file.
     The only function here that imports a PDF library."""
     import pdfplumber
+    from lib.plan_text import from_zero
     with pdfplumber.open(source) as pdf:
         if not 0 <= page_index < len(pdf.pages):
             raise IndexError(f"page {page_index} is not in a {len(pdf.pages)}-page document")
-        page = pdf.pages[page_index]
+        page = from_zero(pdf.pages[page_index])      # the words' boxes are shares of the sheet, so they start at its corner
         width, height = float(page.width), float(page.height)
         upright = page.filter(lambda o: o.get("object_type") != "char" or o.get("upright", True))
         raw = upright.extract_words(keep_blank_chars=False, use_text_flow=False, extra_attrs=["size"])
