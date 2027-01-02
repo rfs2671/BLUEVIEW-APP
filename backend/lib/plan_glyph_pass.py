@@ -819,7 +819,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
         if sum(map(bool, captions)) < 2:
             return [], []
         vps = list(ps.read_sheet(pg).viewports)
-        again, why, floors, parts = roles.drawn_again(levels, vps, pg.width, pg.height, captions)
+        again, why, floors, parts = roles.drawn_again(levels, vps, pg, captions)
         if again and (whole or len(levels) == 1 and len(_plans_of(vps, again)) != 1):
             again, why = [], "it is read whole" if whole else "its own plan is not one drawing"
         if why:

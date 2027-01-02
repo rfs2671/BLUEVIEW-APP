@@ -572,17 +572,20 @@ def title_work(title: Any) -> str:
     return "" if "CONSTRUCTION" in rest or _BEFORE.search(other.group(0)) and {"PROPOSED", "NEW"} & set(rest) else "other"
 
 
-def drawn_again(levels: Sequence[str], sheet_viewports: Sequence[Any], page_w: float, page_h: float, captions: Sequence[str] = ()) -> Tuple[List[Any], str, List[str], bool]:
+def drawn_again(levels: Sequence[str], sheet_viewports: Sequence[Any], page: Any, captions: Sequence[str] = ()) -> Tuple[List[Any], str, List[str], bool]:
     """(the drawings that show a floor of this sheet a second time, "", its floors, False) - the reflected ceiling plan beside the floor plan, the
     existing beside the proposed - or ([], why, floors, parts) when two drawings are of one floor and which one is its plan, or where the one ends
     and the other begins, is not known. `parts`: they may be two parts of it ("EAST" and "WEST", a word nobody knows), which is not proven.
     `captions`: every caption with a scale on the sheet, whether or not its drawing was told apart.
 
     A DRAWING IS LEFT OUT ONLY WHEN EVERY WORD OF BOTH TITLES IS UNDERSTOOD (title_work): one is the floor's own plan, the other is of other work
-    on the same floor. A door drawn in both is one door, and so is a wall. Else both stay and nothing counted on them is settled: a part of the
-    building left out without a word is worse than one that is held. `levels`: the floors the sheet is titled for. A caption that names no floor
+    on the same floor; AND ONLY WHEN IT LIES ON THAT PLAN (lib.plan_one_over_the_other): the titles can be known and the drawings be of two halves.
+    A door drawn in both is one door, and so is a wall. Else both stay and nothing counted on them is settled: a part of the building left out
+    without a word is worse than one that is held. `levels`: the floors the sheet is titled for. A caption that names no floor
     is this sheet's floor when it has one. The roof, and the roof with its bulkhead, are two places: nothing is drawn twice."""
     from lib.plan_floor_phrase import spelled
+    from lib.plan_one_over_the_other import lies_on
+    page_w, page_h = page.width, page.height
 
     def plan_of(title: str) -> frozenset:
         """the floors of which a drawing with this caption is a plan"""
@@ -634,6 +637,10 @@ def drawn_again(levels: Sequence[str], sheet_viewports: Sequence[Any], page_w: f
             both = one_place(a, b)
             if both:
                 return [], f"{a!r} and {b!r} are both of one floor and their drawings are not told apart: what is in both would be counted twice", both, parts(a, b)
+    for w in again:
+        plans = [v for v, t in left if title_work(t) == "own" and one_place(t, w.title.strip())]
+        if not any(lies_on(page, v, w) for v in plans):
+            return [], f"it is not shown that the drawing titled {w.title!r} is of the same part of the floor as its plan", floors, True
     return again, "", floors, False
 
 

@@ -49,7 +49,7 @@ def drawn_on(page) -> List[Dict[str, Any]]:
     vps = list(plan_scale.read_sheet(page).viewports)
     named = lambda vs: [v for v in vs if (getattr(v, "title", "") or "").strip() and getattr(v, "note", None) is not None and R.title_levels(v.title)]      # noqa: E731
     names = sorted({lv for v in named(vps) for lv in R.title_levels(v.title)})
-    again = R.drawn_again(names, vps, page.width, page.height)[0]          # (not told apart: the sheet was read whole)
+    again = R.drawn_again(names, vps, page)[0]          # (not told apart: the sheet was read whole)
     left = [v for v in vps if not any(v is x for x in again)]
     if len(names) < 2:
         mine = named(left)

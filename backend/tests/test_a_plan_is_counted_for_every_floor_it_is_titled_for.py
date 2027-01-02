@@ -45,8 +45,9 @@ def drawn(*captions, wide=630, high=405):
         x, y = 150 + i * (wide + 120), 300
         for d in (0, 6):
             pg.poly("A-WALL", [(x + d, y + d), (x + wide - d, y + d), (x + wide - d, y + high - d), (x + d, y + high - d)])
-        for k in range(1, 5):
-            pg.line("A-WALL", (x + k * wide / 5, y + 6), (x + k * wide / 5, y + high - 6))
+        for k in (0.15, 0.4, 0.55, 0.82):
+            for d in (0, 4):
+                pg.line("A-WALL", (x + k * wide + d, y + 6), (x + k * wide + d, y + high - 6))
         pg.words(text, x + 60, y + high + 45)
         pg.words("SCALE: 1/8\" = 1'-0\"", x + 60, y + high + 60)
     for d in pg.drawings:
