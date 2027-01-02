@@ -34,17 +34,11 @@ WHAT = {
 FATAL = (PlanFileUnavailable, MemoryError)
 #: the step of a sheet that IS counted, and whose count is not settled: a floor is on it twice (lib.plan_sheet_roles.drawn_again)
 TWICE = "again"
-#: a sheet that is counted, and has a drawing on it that is not: it shows the same floor again
-LEFT_OUT = "left_out"
 
 
-def drawn_twice(floors: Sequence[str], on: str = "this sheet", parts: bool = False) -> str:
-    """"part of the 1st floor is drawn twice on this sheet, so some of these may be counted twice". `parts`: the two drawings may as well be two
-    parts of the floor, which nothing proves."""
+def drawn_twice(floors: Sequence[str], on: str = "this sheet") -> str:
+    """"part of the 1st floor is drawn twice on this sheet, so some of these may be counted twice\""""
     from lib.plan_floor_order import nth, words
-    if parts:
-        of = f"the {nth(floors[0])}" if len(floors) == 1 else words(floors) or "the floor"
-        return f"{of} {'is' if len(floors) < 2 else 'are'} in two drawings on {on}, and it is not proven that they show different parts, so some of these may be counted twice"
     of = f"the {nth(floors[0])}" if len(floors) == 1 else words(floors) or "the floor"
     return f"part of {of} is drawn twice on {on}, so some of these may be counted twice"
 

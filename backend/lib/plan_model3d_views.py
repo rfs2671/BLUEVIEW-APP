@@ -43,20 +43,16 @@ def key(page_id: Any, sheet_number: Any) -> str:
 
 
 def drawn_on(page) -> List[Dict[str, Any]]:
-    """[{"level", "bbox", "title", "others"}] of a sheet that draws several floors, or its floor more than once, told apart by the proof the reading
-    itself asks for; [] otherwise. `others`: where the drawings stand that are not this plan."""
+    """[{"level", "bbox", "title", "others"}] of a sheet that draws several floors, told apart by the proof the reading itself asks for; [] otherwise.
+    `others`: where the drawings of the other floors stand."""
     from lib import plan_scale, plan_sheet_roles as R
     vps = list(plan_scale.read_sheet(page).viewports)
-    named = lambda vs: [v for v in vs if (getattr(v, "title", "") or "").strip() and getattr(v, "note", None) is not None and R.title_levels(v.title)]      # noqa: E731
-    names = sorted({lv for v in named(vps) for lv in R.title_levels(v.title)})
-    again = R.drawn_again(names, vps, page)[0]          # (not told apart: the sheet was read whole)
-    left = [v for v in vps if not any(v is x for x in again)]
+    names = sorted({lv for v in vps if (getattr(v, "title", "") or "").strip() and getattr(v, "note", None) is not None for lv in R.title_levels(v.title)})
     if len(names) < 2:
-        mine = named(left)
-        plans = [{"level": names[0], "bbox": tuple(mine[0].drawing_bbox), "title": mine[0].title}] if again and len(mine) == 1 else []
-    else:
-        plans = R.separate_viewports({"levels": names}, left, page.width, page.height)[0] or []
-    return [dict(p, others=[q["bbox"] for q in plans if q is not p] + [tuple(v.drawing_bbox) for v in again]) for p in plans]
+        return []
+    again = R.drawn_again(names, vps)[1]
+    plans = R.separate_viewports({"levels": names}, [v for v in vps if not any(v is x for x in again)], page.width, page.height)[0] or []
+    return [dict(p, others=[q["bbox"] for q in plans if q is not p] + [tuple(v.drawing_bbox) for v in again if p["level"] not in R.title_levels(v.title)]) for p in plans]
 
 
 def own_ink(page) -> Any:
