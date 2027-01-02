@@ -490,17 +490,18 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         return sources.get(str(r.get("file_id") or ""))
 
     rows = [r for r in wall_rows if (r.get("record_type") or "wall") == "wall"]
+    from lib.plan_model3d_views import key as _view_key          # one floor's plan of a sheet that draws several, else the page
     by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for r in rows:
         p = r.get("payload") or {}
-        by_page[(str(r.get("page_id")), str(p.get("track") or p.get("drawing_track") or "filed"))].append(r)
+        by_page[(_view_key(r.get("page_id"), r.get("sheet_number")), str(p.get("track") or p.get("drawing_track") or "filed"))].append(r)
 
     ops_by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for o in opening_rows:
         p = o.get("payload") or {}
         if p.get("kind") != "opening":
             continue
-        ops_by_page[(str(o.get("page_id")), str(p.get("track") or "filed"))].append(o)
+        ops_by_page[(_view_key(o.get("page_id"), o.get("sheet_number")), str(p.get("track") or "filed"))].append(o)
 
     # per (track, sheet, level, type): sums
     agg: Dict[tuple, Dict[str, Any]] = {}

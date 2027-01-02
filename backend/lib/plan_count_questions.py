@@ -141,6 +141,8 @@ def equipment_kin(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     the picture of a question rings, and what a tap can be."""
     from lib import plan_search as S
     from lib import plan_takeoff_export as X
+    from lib.plan_floor_once import as_counted
+    records = as_counted(records)
     gb = S.glyph_books(records)
     if gb.totals is None:
         return []
@@ -177,6 +179,8 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
     """The equipment marks whose number on the plans is not the schedule's, with every counted place."""
     from lib import plan_search as S
     from lib import plan_takeoff_export as X
+    from lib.plan_floor_once import as_counted
+    records = as_counted(records)
     gb = S.glyph_books(records)
     if gb.totals is None:
         return []

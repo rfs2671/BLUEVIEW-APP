@@ -46,11 +46,27 @@ def doubt(book: Any, fam: Any) -> Tuple[Set[str], Set[str]]:
     for t in map(str, fam.tags):
         rows = S._resolved(fam, [t])
         n = S._resolved_n(fam, [t])
-        if n and not refused and S._qty_check(fam, [t], n)[0] in ("disagrees", "twice"):
+        if n and not refused and (S._qty_check(fam, [t], n)[0] in ("disagrees", "twice") or _twice(fam, t)):
             held.add(t)
         elif X._mech_minimum(rows, fam, t, n):
             low.add(t)
     return held, low
+
+
+def _twice(fam: Any, tag: str) -> str:
+    """why a mark's number is not settled: part of a floor is on its sheet twice, "" when it is not"""
+    from lib import plan_floor_once as FO
+    from lib import plan_search as S
+    return FO.drawn_twice(S._resolved(fam, [tag]))[0]
+
+
+def not_settled(rows: Sequence[Dict[str, Any]], subject: str) -> List[Dict[str, Any]]:
+    """The marks asked about that can be counted twice: no number, and why. The take-off shows what is counted so far."""
+    from lib import plan_search as S
+    book = S.glyph_books(rows).totals
+    why = {t: w for fam in book.families.values() for t in map(str, fam.tags) for w in [_twice(fam, t)] if w} if book is not None else {}
+    return [_record(it["mark"], [f"{it['mark']}: no settled number, because {why[it['mark']]}. The take-off shows what is counted so far."])
+            for it in _asked([{"mark": t} for t in sorted(why)], subject)] if why else []
 
 
 def low_on(fam: Any, tag: str, floor: Any) -> bool:
@@ -96,8 +112,10 @@ def settled(rows: Sequence[Dict[str, Any]], model: Optional[Dict[str, Any]], ans
     mine = nq.equipment_items(rows, {})
     here = {(i["track"], i["item"], i["mark"]) for i in mine}
     items = [i for i in model["items"] if i["source"] == nq.EQUIPMENT and (i["track"], i["item"], i["mark"]) in here] if model else mine
-    out = []
+    out, open_marks = [], {r["mark"] for r in not_settled(rows, subject)}
     for it in _asked(items, subject):
+        if it["mark"] in open_marks:
+            continue
         whose = f" ({it['set_label']})" if sum(i["mark"] == it["mark"] for i in items) > 1 else ""       # two sets or two schedules: each named
         head = X.Line(it["trade"], it["item"], it["mark"], X.BUILDING, "", None, "ea", it["set_label"], "", "", "", "", it["base"])
         done = nq.apply(X.Takeoff([], [head]), dict(model, items=[it]), answers) if model else X.Takeoff([], [head])
@@ -118,9 +136,9 @@ def at_least(rows: Sequence[Dict[str, Any]], subject: str) -> List[Dict[str, Any
     from lib import plan_search as S
     from lib import plan_takeoff_export as X
     book = S.glyph_books(rows).totals
-    out = []
+    out, open_marks = [], {r["mark"] for r in not_settled(rows, subject)}            # (a mark of two schedules: not settled in one is not settled)
     for name, fam in sorted(book.families.items()) if book is not None else ():
-        for it in _asked([{"mark": t} for t in map(str, fam.tags) if t in doubt(book, fam)[1]], subject):
+        for it in _asked([{"mark": t} for t in map(str, fam.tags) if t in doubt(book, fam)[1] and t not in open_marks], subject):
             t = it["mark"]
             n, why = S._building_count(book, fam, [t]), X._mech_minimum_check(fam, t)
             says = [f"{t}: {why.replace('at least this many', f'at least {n}', 1)}."] if n else []
@@ -146,6 +164,8 @@ def also_printed(rows: Sequence[Dict[str, Any]], subject: str, said: Iterable[st
         nowhere = {t for _s, ts in together for t in ts if fam.short[t]["only"]}
         for it in _asked([{"mark": t} for t in sorted(fam.short or {}) if t not in said and t not in nowhere and X.left_out(fam, t)], subject):
             t = it["mark"]
+            if _twice(fam, t):
+                continue
             n = S._building_count(book, fam, [t]) if t in fam.tags and X._agrees(fam, t) else None
             also = X.left_out(fam, t)
             out.append(_record(t, [f"{t}: {f'{n}, as the schedule says' if n else 'no number is given'}. {also[:1].upper()}{also[1:]}."]))

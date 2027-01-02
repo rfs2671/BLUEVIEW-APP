@@ -78,6 +78,7 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from lib.plan_isolation import TWICE, drawn_twice
 from lib.plan_text import SEVERAL_NUMBERS, looks_like_a_sheet_number, one_trade
 
 COLLECTION = "plan_set_health"
@@ -751,7 +752,7 @@ def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
     """One item per sheet step that failed, from the pass's track summaries."""
     return [{"kind": SHEET_NOT_READ, "sheet": f.get("sheet"), "track": track,
              "subject": f"{f.get('step')} {f.get('file_name')} p{f.get('page_number')}",
-             "detail": f.get("why")}
+             "detail": f.get("why"), **{k: list(f[k]) for k in ("floors", "on") if f.get(k)}}
             for track, s in sorted((tracks or {}).items()) for f in (s or {}).get("sheet_failures") or []]
 
 
@@ -1010,6 +1011,8 @@ def unread_list(items: Iterable[dict]) -> List[dict]:
             out.append({"sheet": name, "step": step, "track": it.get("track"),
                         "why": str(it.get("detail") or f"{name} could not be read"),
                         "quantity": step not in _NO_QUANTITY and it.get("can_hold", True)})
+            if step == TWICE:
+                out[-1].update(floors=list(it.get("floors") or []), on=list(it.get("on") or it.get("floors") or []))
             if step in NOTES:
                 out[-1].update(note=NOTES[step], floors=list(it.get("floors") or []), structural=bool(it.get("structural")),
                                trades=list(it.get("trades") or []), own=list(it.get("own") or []), only=list(it.get("only") or []), file=it.get("file"),
@@ -1044,8 +1047,15 @@ def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
 
 
 def add_to_model(summary: dict, items: Iterable[dict]) -> dict:
-    """The 3D model's answer, naming every sheet not read: on its track, or in the reason when no model is shown."""
+    """The 3D model's answer, naming every sheet not read: on its track, or in the reason when no model is shown. A floor with two drawings on one sheet is
+    in the model with both, and is said where a model says what it does with its floors (`typical`)."""
     unread = grouped(unread_list(items))
+    both = [u for u in unread if u["step"] == TWICE]
+    if both:
+        unread = [u for u in unread if u["step"] != TWICE]
+        said = lambda u: drawn_twice(u.get("floors") or [], then="it is shown twice here")      # noqa: E731
+        say = lambda t: [f"Sheet {u['sheet']}: {said(u)[:1].upper()}{said(u)[1:]}." for u in both if u["track"] in (None, t.get("track"))]      # noqa: E731
+        summary = dict(summary, tracks=[dict(t, typical=list(t.get("typical") or []) + say(t)) if say(t) else t for t in summary.get("tracks") or []])
     if not unread:
         return summary
     out = dict(summary, not_read=[{"what": _what(u), "why": u["why"]} for u in unread])

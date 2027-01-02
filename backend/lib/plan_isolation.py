@@ -7,7 +7,7 @@ be fetched at all, and the process is out of memory."""
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +32,16 @@ WHAT = {
     "level": "this plan could not be lined up with the floor below",
 }
 FATAL = (PlanFileUnavailable, MemoryError)
+#: the step of a sheet that IS counted, and whose count is not settled: a floor is on it twice (lib.plan_sheet_roles.drawn_again)
+TWICE = "again"
+
+
+def drawn_twice(floors: Sequence[str], on: str = "this sheet", then: str = "some of these are counted twice") -> str:
+    """"two drawings of the 1st floor are on this sheet, and if they show the same part, some of these are counted twice": they may be one drawing
+    and its repeat, or two halves of the floor. One sentence: the screen shows the first one of a reason (takeoffPick.js, rowWhy)."""
+    from lib.plan_floor_order import nth, words
+    of = f"the {nth(floors[0])}" if len(floors) == 1 else f"each of {words(floors)}" if floors else "the floor"
+    return f"two drawings of {of} are on {on}, and if they show the same part, {then}"
 
 
 def sheet_name(page: Dict[str, Any]) -> str:

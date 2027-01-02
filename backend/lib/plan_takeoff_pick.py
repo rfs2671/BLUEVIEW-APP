@@ -133,7 +133,10 @@ def _on_floors(r: P.Item, floors: Sequence[str], beside: Set[Tuple[str, str]] = 
     open_ = tuple(f for f in floors if f in gone or f in r.unfinished or f in r.least_floors)
     at = " and ".join(P.floor_label(f) for f in open_)
     # a building number that is "at least" for a reason no floor carries: the floor's own cannot be called finished either
-    least = bool(open_) or bool(r.minimum and not r.least_floors) or bool(r.qty is not None and not r.checked and not (r.unfinished or r.least_floors))
+    # (a row held on some floors only, lib.plan_takeoff_plain.Item.open_why: its other floors are as they were)
+    held = bool(r.so_far and r.qty is not None and not r.checked and not r.least_floors)
+    settled = held and r.open_why == "" and not open_
+    least = bool(open_) or held and not settled or bool(r.minimum and not r.least_floors) or bool(r.qty is not None and not r.checked and not (r.unfinished or r.least_floors))
     if not mine:
         return r._replace(qty=None, checked=False, minimum=False, floors=(), not_counted=gone, why=f"Not counted on {at}: " + _lower(r.why or r.minimum_why), caveat="",
                           exact="", sizes="", numbers="")
@@ -145,10 +148,19 @@ def _on_floors(r: P.Item, floors: Sequence[str], beside: Set[Tuple[str, str]] = 
     return r._replace(qty=qty, floors=mine, not_counted=gone, unfinished=unf, least_floors=tuple(f for f in r.least_floors if f in floors), minimum=least and not unf,
                       checked=not least and r.checked or bool(not least and (r.unfinished or r.least_floors)), exact="" if least else r.exact, sizes="", numbers="",
                       what=r.what if least or not r.what.endswith(P.AT_LEAST_NAME) else r.what[: -len(P.AT_LEAST_NAME)],
-                      minimum_why=(f"{at}: " if at else "") + (r.minimum_why or r.why or P.AT_LEAST_WHY) if least and not unf else "",
+                      minimum_why=(f"{at}: " if at else "") + (r.open_why or r.minimum_why or r.why or P.AT_LEAST_WHY) if least and not unf else "",
                       so_far=so_far,
                       why="" if not unf else f"At least this much on {at}: some walls there are still open" if not so_far else
-                      f"Counted so far on {at}, not settled: " + P._open_reason(r))
+                      _so_far_said(r, qty, at))
+
+
+def _so_far_said(r: P.Item, qty: float, at: str) -> str:
+    """Why a number of the picked floors is not settled. Two drawings of a floor on one sheet: the reason names its floor itself, and its end ("counted
+    twice") has to fit on the screen, so it starts as the building's own does."""
+    why = P._open_reason(r)
+    if not why.startswith("Two drawings of "):
+        return f"Counted so far on {at}, not settled: {why}"
+    return f"{P._fmt(qty)} {'' if r.unit == 'each' else r.unit + ' '}counted so far, not settled: {why}"
 
 
 def _item_of(r: P.Item) -> str:

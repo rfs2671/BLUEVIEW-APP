@@ -29,7 +29,7 @@ import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from lib.plan_isolation import FATAL, WHAT, PlanFileUnavailable, sheet_failed, sheet_name
+from lib.plan_isolation import FATAL, TWICE, WHAT, PlanFileUnavailable, drawn_twice, sheet_failed, sheet_name
 from lib import plan_align
 from lib import plan_derive as derive
 from lib import plan_emit as emit
@@ -284,7 +284,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     # several floors becomes one floor per proven viewport or is refused.
     open_page = masked(open_page, {})       # {} = this pass's tag-OCR reads, freed with the pass
     arch_only, paired, framed = resolve_arch_only(paired, open_page)
-    typical = typical_pages(arch_only)
+    typical = typical_pages([*arch_only, *(a for a, _m in paired["pairs"])])
     summary["sheet_readings"] = [
         {"sheet": p.get("sheet_number"), "printed": p.get("printed_sheet_number"),
          "title": p.get("sheet_title"), **(p.get("sheet_reading") or {})} for p in arch_only]
@@ -301,6 +301,11 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         failures.append({"sheet": page.get("sheet_number"), "file_name": page.get("file_name"),
                          "page_number": page.get("page_number"), "step": what,
                          "why": f"{sheet_name(page)}: {WHAT[what]}", "error": None})
+
+    for page, its, on in paired.get("drawn_twice") or []:
+        # a sheet that is read, and has a part of a floor on it twice: its numbers stand, and none of them is settled
+        failures.append({"sheet": page.get("sheet_number"), "file_name": page.get("file_name"), "page_number": page.get("page_number"),
+                         "step": TWICE, "floors": list(its), "on": list(on), "why": f"{sheet_name(page)}: {drawn_twice(its)}", "error": None})
 
     door = {"inches": None, "doors": {}, "why": "no door schedule in the set"}
     tell(progress, "stage", stage="door")
@@ -549,7 +554,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     from lib import plan_size_questions
     summary["plan_floors"] = plan_size_questions.plan_floors(floors_in)
     opening["health"] = (list(opening["health"]) + proof_health + area_health
-                         + typical_health(arch_only, track)
+                         + typical_health([f["arch_p"] for f in floors_in], track)
                          + plan_size_questions.census(floors_in + list(opening.get("also_read") or []), open_page,
                                                       opening_schedules, ofams, track=track, pages=pages))
     popen.on_its_schedule(opening["health"], ofams, pages, open_page, [*schedules, *opening_schedules], set_pages)
@@ -642,6 +647,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     if typical:
         for group in (rows, areas, walls, stairs, opening["rows"]):
             mark_typical(group, typical)
+    mark_drawn_twice((*rows, *opening["rows"]), paired.get("drawn_twice") or [])
     for i, r in enumerate(rows):
         r["ordinal"] = i
         r.setdefault("payload", {})["track"] = track
@@ -767,12 +773,28 @@ def _lines_of(pg) -> List[Dict[str, Any]]:
     return ps.text_lines(getattr(pg, "directed_word_boxes", None) or [])
 
 
+def mark_drawn_twice(rows: Sequence[Dict[str, Any]], twice: Sequence[tuple]) -> None:
+    """Every row of a sheet with part of a floor on it twice says so: who counts these rows without the take-off's own words gives no number
+    (plan_floor_once.drawn_twice)."""
+    from lib.plan_floor_once import DRAWN_TWICE
+    said = {p.get("page_id") or (p.get("file_id"), p.get("page_number")): drawn_twice(its, f"sheet {sheet_name(p)}") for p, its, _on in twice}
+    for r in rows if said else ():
+        why = said.get(r.get("page_id") or (r.get("file_id"), r.get("page_number")))
+        if why and isinstance(r.get("payload"), dict):
+            r["payload"][DRAWN_TWICE] = why
+
+
 def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]]]":
     """(the architectural plans to read alone, paired with the multi-floor
     sheets resolved). A sheet naming several floors is read for its
     viewports (plan_scale): one floor per titled drawing when each level has
     a drawing of its own (plan_sheet_roles.separate_viewports), else it is
-    REFUSED BY NAME with the reason."""
+    REFUSED BY NAME with the reason.
+
+    THE ONE PLACE THAT SAYS WHICH FLOORS A PLAN STANDS FOR, whoever it is paired with (2027-01-01): a sheet of several floors whose
+    partner has its number comes here as one without a partner does, and the two are put together again only when both are proven for
+    the same floors. A sheet with two drawings of one floor is read whole, and nothing counted on it is settled
+    (plan_sheet_roles.drawn_again)."""
     from lib import plan_scale as ps
     from lib import plan_sheet_roles as roles
 
@@ -780,6 +802,30 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
     framed: List[Dict[str, Any]] = []
     refused = list(paired["refused"])
     not_apart: List[tuple] = []             # (sheet, the step that says why): its drawings are not told apart
+    twice: List[tuple] = []                 # (sheet, floors, every floor of the sheet): read, and part of `floors` is on it twice
+
+    mech_in = [*(paired.get("unpaired_mech") or []), *(m for _a, m in paired.get("pairs") or [])]
+    floors_of = lambda q: (q.get("sheet_reading") or {}).get("levels") or roles.title_levels(q.get("sheet_title"))      # noqa: E731
+
+    def asked(p, pg=None):
+        """Whether the sheet shows a floor twice: then it is read as it is, and nothing counted on it is settled (`drawn_twice`). -> (the
+        sheet's drawings, those of such a floor after its first)"""
+        vps: List[Any] = []
+        try:
+            pg = pg if pg is not None else open_page(p)
+            boxes = list(getattr(pg, "directed_word_boxes", None) or [])
+            captions = [n.title for n in ps.find_scale_notes(boxes)]
+            if sum(map(bool, captions)) < 2 and sum(roles.a_plan_caption(ln["text"]) for ln in ps.text_lines(boxes)) < 2:
+                return [], []
+            sheet = ps.read_sheet(pg)
+            vps = list(sheet.viewports)
+            floors, more = roles.drawn_again([str(f) for f in floors_of(p) or []], vps, captions, ps.captions_without_scale(pg, sheet, roles.a_plan_caption))
+        except Exception as e:                      # the step that reads the sheet says what is wrong with it
+            log.info("the drawings of %s were not looked at: %r", p.get("sheet_number"), e)
+            return [], []
+        if floors:
+            twice.append((p, floors, list(dict.fromkeys([*map(str, floors_of(p) or []), *floors]))))
+        return vps, more
 
     def frame_ok(p, pg=None):
         try:
@@ -792,8 +838,13 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             framed.append(dict(p, frame_refusal=why))
         return not why
 
+    pairs = list(paired.get("pairs") or [])
+    walls_of = [p for p, _why, role in refused if role == derive.ROLE_ARCHITECTURAL and not p.get("sheet_reading")]      # (its walls are read all the same: run_pass)
+    for p in [*(q for pair in pairs for q in pair), *walls_of]:
+        asked(p)
     for p in paired.get("arch_only") or []:
         if frame_ok(p):
+            asked(p)
             out.append(p)
     for p in paired.get("multi_level") or []:
         info = p["sheet_reading"]
@@ -802,7 +853,9 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             pg = open_page(p)
             if not frame_ok(p, pg):
                 continue
-            sheet_vps = ps.read_sheet(pg).viewports
+            # (which drawing is which floor's is asked of the first of each: the others of a floor are read with it)
+            its, again = asked(p, pg)
+            sheet_vps = [v for v in its or ps.read_sheet(pg).viewports if not any(v is x for x in again)]
             vps, why = roles.separate_viewports(info, sheet_vps, pg.width, pg.height)
             typical = one = None
             by_title = False
@@ -820,7 +873,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
                     why, step = roof_why, "captions"
         except Exception as e:                      # one sheet never sinks the pass
             log.exception("viewports %s failed: %r", label, e)
-            vps, why, typical, one, step = None, f"its drawings could not be read ({type(e).__name__})", None, None, "plan"
+            vps, why, typical, one, step, again = None, f"its drawings could not be read ({type(e).__name__})", None, None, "plan", []
         if vps is None and one:
             # ONE DRAWING OF THE ROOF AND ITS BULKHEAD: read once, whole, on the roof; it is the plan of both
             q = dict(p)
@@ -854,7 +907,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             q["printed_sheet_title"] = p.get("sheet_title")
             q["sheet_title"] = v["title"]
             q["viewport_bbox"] = [float(x) for x in v["bbox"]]
-            q["viewport_others"] = [list(w["bbox"]) for w in vps if w is not v]
+            q["viewport_others"] = [list(w["bbox"]) for w in vps if w is not v] + [list(w.drawing_bbox) for w in again if v["level"] not in roles.title_levels(w.title)]
             q["sheet_reading"] = dict(info, level=v["level"],
                                       why=info["why"] + f"; viewport {v['title']!r} for level {v['level']}")
             out.append(q)
@@ -866,13 +919,15 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
     unpaired: List[Dict[str, Any]] = []
     for p in paired.get("unpaired_mech") or []:
         info = p.get("sheet_reading")
-        if not (p.get("generic_numbering") and info and len(info.get("levels") or []) > 1):
+        if not (info and len(info.get("levels") or []) > 1) or roles.roof_and_bulkhead(info["levels"]) and not p.get("generic_numbering"):
+            asked(p)
             unpaired.append(p)
             continue
         label = p.get("sheet_number")
         try:
             pg = open_page(p)
-            sheet_vps = ps.read_sheet(pg).viewports
+            its, again = asked(p, pg)
+            sheet_vps = [v for v in its or ps.read_sheet(pg).viewports if not any(v is x for x in again)]
             typical, tw = roles.typical_floors(info, sheet_vps)
             by_title = False
             if not typical:
@@ -884,6 +939,10 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
         except Exception as e:                      # one sheet never sinks the pass
             log.exception("viewports %s failed: %r", label, e)
             typical, tw = None, f"its drawings could not be read ({type(e).__name__})"
+        # SOME OF ITS FLOORS ARE ON ANOTHER MECHANICAL PLAN TOO, and not all of them: counted for each, both would be counted there
+        own = [str(q.get("sheet_number")) for q in mech_in if q is not p and set(floors_of(q)) != set(info["levels"]) and set(floors_of(q)) & set(info["levels"])] if typical else []
+        if own:
+            typical, tw = None, f"{', '.join(own)} {'is a plan' if len(own) == 1 else 'are plans'} of some of these floors too"
         if typical:
             q = dict(p)
             q["typical_levels"] = list(typical)
@@ -896,7 +955,15 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
                                f"({', '.join(info['levels'])}) and is not counted for each with proof: {tw}",
                             derive.ROLE_MECHANICAL))
             not_apart.append((p, "floors"))
-    return out, dict(paired, refused=refused, unpaired_mech=unpaired, not_apart=not_apart), framed
+    # TWO SHEETS OF ONE NUMBER, each proven to be one drawing for the same floors: the pair their number says
+    for m in [m for m in unpaired if m.get("pair_number")]:
+        mine = [a for a in out if a.get("pair_number") == m["pair_number"] and a.get("typical_levels") and a["typical_levels"] == m.get("typical_levels")]
+        if len(mine) == 1:
+            pairs.append((mine[0], {k: v for k, v in m.items() if k != "sheet_scope_why"}))
+            out = [a for a in out if a is not mine[0]]
+            unpaired = [x for x in unpaired if x is not m]
+    return out, dict(paired, pairs=pairs, refused=refused, unpaired_mech=unpaired, not_apart=not_apart,
+                     drawn_twice=[(p, f, on) for p, f, on in twice if any(p is q for q in walls_of) or not any(p is q for q, _w, _r in refused)]), framed
 
 
 def _no_units(why: str) -> Dict[str, Any]:
@@ -1104,7 +1171,7 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     """(wall rows, a line per plan) - lib.plan_walls on every floor's
     architectural plan (its membership map, when the pass built one, gives
     the apartments) and on each of `others` (plans the pairing refused: no
-    apartments). Each plan once. One plan that fails never sinks the pass: it
+    apartments). Each plan once, and each drawing of a sheet that draws several floors. One plan that fails never sinks the pass: it
     is said, and writes no row."""
     from lib import plan_walls
 
@@ -1124,7 +1191,7 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
                          "error": type(e).__name__})
         return why
     for page, space in todo:
-        key = page.get("page_id") or (page.get("file_id"), page.get("page_number"))
+        key = (_page_key(page), tuple(page.get("viewport_bbox") or ()))        # (a sheet of two floors is two plans)
         if key in seen:
             continue
         seen.add(key)

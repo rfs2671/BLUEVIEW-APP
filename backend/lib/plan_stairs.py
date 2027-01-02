@@ -889,7 +889,7 @@ def stair_rows(result: Dict[str, Any], page: Dict[str, Any], *, track: Optional[
 
 def floor_stair_rows(floors: Sequence[Dict[str, Any]], open_page, *, track: str = "filed",
                      others: Sequence[Dict[str, Any]] = ()) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """(stair rows, a line per plan) for every floor's architectural plan and each of `others`, each page once.
+    """(stair rows, a line per plan) for every floor's architectural plan and each of `others`, each page once (each drawing of a sheet that draws several floors).
     One plan that fails never sinks the pass: it is said, and writes no row."""
     import logging
     log = logging.getLogger(__name__)
@@ -898,7 +898,7 @@ def floor_stair_rows(floors: Sequence[Dict[str, Any]], open_page, *, track: str 
     seen = set()
     todo = [f["arch_p"] for f in floors] + list(others)
     for page in todo:
-        key = page.get("page_id") or (page.get("file_id"), page.get("page_number"))
+        key = (page.get("page_id") or (page.get("file_id"), page.get("page_number")), tuple(page.get("viewport_bbox") or ()))      # (a sheet of two floors is two plans)
         if key in seen:
             continue
         seen.add(key)

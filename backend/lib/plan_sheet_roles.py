@@ -536,6 +536,77 @@ def one_roof_drawing(info: Dict[str, Any], sheet_viewports: Sequence[Any]) -> Tu
     return "roof", ""
 
 
+#: a caption that speaks of the floor and draws no plan of it
+_NO_PLAN_DRAWN = re.compile(r"\b(?:ELEVATIONS?|SECTIONS?|DETAILS?|SCHEDULES?|DIAGRAMS?|RISERS?|NOTES?|LEGENDS?|SYMBOLS?|ISOMETRIC|AXONOMETRIC)\b", re.I)
+#: ... unless it is the plan, with something beside it ("1ST FLOOR PLAN WITH LEGEND", "1ST FLOOR NOTES AND PLAN")
+_BESIDE_A_PLAN = re.compile(r"\b(?:WITH|W/|AND|&)\s*(?:THE\s+)?(?:LEGENDS?|NOTES?|SYMBOLS?|SCHEDULES?)\b|\b(?:LEGENDS?|NOTES?|SYMBOLS?|SCHEDULES?)\s*(?:AND|&)\s*(?=(?:FLOOR\s+)?PLANS?\b)", re.I)
+_RCP = re.compile(r"\bR\.?\s?C\.?\s?P\b\.?", re.I)
+_A_DRAWN_PLAN = re.compile(r"\b(?:PLANS?|LAYOUTS?|RCP|FLOORS?|FLRS?|LEVEL\s+\d{1,2})\b", re.I)
+#: a plan whose caption names no floor: on a sheet of one floor it is that floor's, when every word of it is known ("PARTITION PLAN", "PLAN - NORTH
+#: WING", "PROPOSED FLOOR PLAN"). A word that is not here is of another thing ("TYPICAL BATHROOM PLAN", "STREET TREE PLAN", "KEY PLAN", "AREA PLAN")
+_OF_THE_FLOOR = re.compile(
+    r"\b(?:PLANS?|LAYOUTS?|RCP|FLOOR|REFLECTED|CEILINGS?|FINISH(?:ES)?|FURNITURE|DEMO(?:LITION)?|REMOVALS?|EXISTING|CONDITIONS?|PROPOSED|NEW|CONSTRUCTION|PARTITIONS?|DIMENSIONS?|LIGHTING|POWER"
+    r"|EGRESS|LIFE\s+SAFETY|ARCHITECTURAL|MECHANICAL|HVAC|DUCT(?:S|WORK)?|PIPING|PLUMBING|SPRINKLERS?|ELECTRICAL|TYP(?:ICAL)?|ENLARGED|PARTIAL|PART|OVERALL|OPTION|ALTERNATE|ALT|SCHEME|ZONE|WING"
+    r"|AREA\s+(?:[A-Z]|\d{1,2})(?!\w)|(?:NORTH|SOUTH|EAST|WEST|FRONT|REAR|LEFT|RIGHT)\s+AREA|SIDE|HALF|NORTH|SOUTH|EAST|WEST|FRONT|REAR|LEFT|RIGHT|(?:APARTMENT|APT|UNIT)S?\.?\s*#?\s*\d{0,2}[A-Z]?|AND|OF|[A-Z]|\d{1,2})\b", re.I)
+#: what may stand between those words
+_BETWEEN = re.compile(r"[\s.,:;&/()#\u2013\u2014-]*")
+#: a line that speaks of a plan and is not under one: "SEE 1ST FLOOR PLAN FOR DIMENSIONS"
+_A_SENTENCE = re.compile(r"\b(?:SEE|REFER|FOR|PER|SHALL|SHOWN|VERIFY|COORDINATE|DWGS?|DRAWINGS?|SHEETS?|THIS|ALL|IS|ARE|BE|NOT)\b", re.I)
+
+
+def _names_a_plan(title: Any) -> bool:
+    t = _BESIDE_A_PLAN.sub(" ", _RCP.sub("RCP", str(title or "")))
+    return not _NO_PLAN_DRAWN.search(t) and bool(_A_DRAWN_PLAN.search(t))
+
+
+def a_plan_caption(line: Any) -> bool:
+    """Whether a line of text reads as the caption of a plan: a few words, one of them PLAN, LAYOUT or RCP, and no sentence."""
+    t = str(line or "").strip()
+    return bool(re.search(r"\b(?:PLANS?|LAYOUTS?|RCP)\b", _RCP.sub("RCP", t), re.I)) and len(t.split()) <= 9 and _names_a_plan(t) and not _A_SENTENCE.search(t)
+
+
+def drawn_again(levels: Sequence[str], sheet_viewports: Sequence[Any], captions: Sequence[str] = (), unscaled: Sequence[str] = ()) -> Tuple[List[str], List[Any]]:
+    """(the floors that two drawings of this sheet show, the drawings of those floors after the first) - ([], []) when every floor is on it once.
+    `captions`: every caption with a scale on the sheet, whether or not its drawing was told apart. `unscaled`: those of drawings that print no
+    scale (plan_scale.captions_without_scale). `levels`: the floors the sheet is titled for.
+
+    NOTHING IS LEFT OUT FOR IT, whatever the captions say: a reflected ceiling plan beside the floor plan shows the floor again, and the finish plan
+    of the east half beside the construction plan of the west half does not. A half left out without a word is worse than a number that is
+    not settled: both are read, and nothing counted on the sheet is settled. The roof, and the roof with its bulkhead, are two places."""
+    from lib.plan_floor_phrase import spelled
+
+    of_a_plan = _names_a_plan
+    each = [[t for t in map(str.strip, (getattr(v, "title", "") or "").split(" / ")) if of_a_plan(t)] for v in sheet_viewports if getattr(v, "note", None) is not None]
+    drawn = [(v, t) for v, ts in zip([v for v in sheet_viewports if getattr(v, "note", None) is not None], each) for t in ts]
+    # a caption whose drawing was not told apart. (A drawing with two captions has both in its title)
+    told = {x for v, t in drawn for x in (t, v.title.strip())}
+    drawn += [(None, t) for t in (str(c or "").strip() for c in captions) if of_a_plan(t) and t not in told]
+    drawn += [(None, t) for t in map(str.strip, unscaled) if of_a_plan(t)]
+    # the one floor of the sheet, or the floors that one of its plans is the plan of
+    whole = frozenset(levels) if len(levels) == 1 or any(set(title_levels(t)) == set(levels) for _v, t in drawn) else frozenset()
+
+    def plan_of(title: str) -> frozenset:
+        """the floors of which a drawing with this caption is a plan"""
+        # ("3RD FLOOR PLAN 2", "LEVEL 3 PLAN": which floors it shows is not read, and this sheet's floor is named in it)
+        said = re.findall(r"\b(\d{1,2})(?:ST|ND|RD|TH)\b|\bLEVEL\s+0?(\d{1,2})\b", str(spelled(title)).upper())
+        ground = {"1"} if re.search(r"\bGROUND\b", title, re.I) else set()
+        return frozenset(title_levels(title)) or frozenset({a or b for a, b in said} | ground) & frozenset(levels) \
+            or (whole if _BETWEEN.fullmatch(_OF_THE_FLOOR.sub(" ", _BESIDE_A_PLAN.sub(" ", _RCP.sub("RCP", title)))) else frozenset())
+
+    def one_place(a: frozenset, b: frozenset) -> frozenset:
+        return a & b if a == b or any(x.isdigit() for x in a & b) else frozenset()        # (the roof, and the roof with its bulkhead: two places)
+
+    of = [(v, plan_of(t)) for v, t in drawn]
+    floors, more = set(), []
+    for i, (v, a) in enumerate(of):
+        for w, b in of[:i]:
+            both = one_place(a, b)
+            floors |= both
+            if both and v is not None and w is not None and w is not v and not any(v is x for x in more):
+                more.append(v)
+    return sorted(floors, key=lambda f: (not f.isdigit(), len(f), f)), more
+
+
 def typical_label(levels: Sequence[str]) -> str:
     """The words every figure read from a typical-floor sheet carries."""
     return "typical floor - drawn once, counted for floors " + ", ".join(str(l) for l in levels)

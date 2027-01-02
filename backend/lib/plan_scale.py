@@ -1076,6 +1076,44 @@ def read_sheet(page) -> Sheet:
     return Sheet(viewports=vps, labels=lab, width=page.width, height=page.height)
 
 
+#: a drawing this much of the sheet's largest, each way, can be a floor's plan (one at half the scale is a half)
+_A_PLAN_BESIDE = 0.3
+
+
+def captions_without_scale(page, sheet: Sheet, a_caption) -> List[str]:
+    """The captions of the drawings that print no scale of their own: for each drawing without a title, the nearest line under or over it
+    that `a_caption` says is one, lettered like the sheet's other captions; and a second one beside the title of a drawing, where two
+    drawings are read as one body."""
+    notes = [v.note for v in sheet.viewports if v.note is not None and v.title and v.note.title_bbox]
+    taken = [n.title_bbox for n in find_scale_notes(page.directed_word_boxes) if n.title_bbox]
+    lines = [dict(L, h=L["bbox"][3] - L["bbox"][1]) for L in text_lines(page.directed_word_boxes) if L["bbox"] not in taken and a_caption(L["text"])]
+    size = sorted(n.title_bbox[3] - n.title_bbox[1] for n in notes) or sorted(b[4] - b[2] for b in page.directed_word_boxes)
+    lines = [L for L in lines if L["h"] >= 0.75 * size[len(size) // 2]] if size else []
+    wide, high = (max((v.drawing_bbox[k + 2] - v.drawing_bbox[k] for v in sheet.viewports), default=0) for k in (0, 1))
+    out, used = [], []
+    for v in sheet.viewports:
+        x0, y0, x1, y1 = v.drawing_bbox
+        if v.title or x1 - x0 < _A_PLAN_BESIDE * wide or y1 - y0 < _A_PLAN_BESIDE * high:
+            continue
+        near = []
+        for L in lines:
+            a0, b0, a1, b1 = L["bbox"]
+            under, over = b0 - y1, y0 - b1
+            if x0 <= (a0 + a1) / 2 <= x1 and not any(L is u for u in used) and (-4 * L["h"] <= under <= max(6 * L["h"], 72.0) or -4 * L["h"] <= over <= max(6 * L["h"], 72.0)):
+                near.append((min(abs(under), abs(over)), L["bbox"], L))
+        if near:
+            used.append(min(near, key=lambda n: n[:2])[2])
+            out.append(used[-1]["text"])
+    for n in notes:
+        a0, b0, a1, b1 = n.title_bbox
+        for L in lines:
+            c0, d0, c1, d1 = L["bbox"]
+            if abs((b0 + b1) - (d0 + d1)) / 2 <= b1 - b0 and (c0 > a1 or c1 < a0) and not any(L is u for u in used) and sheet.at((c0 + c1) / 2, d0 - 6 * L["h"]) is not None:
+                used.append(L)
+                out.append(L["text"])
+    return out
+
+
 # ── a borrowed scale (Roy, ruling 5, 2026-10-28) ─────────────────────────
 #
 # "M/P borrow the A sheet's verified scale only when registration to it is

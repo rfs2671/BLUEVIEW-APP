@@ -43,13 +43,16 @@ def key(page_id: Any, sheet_number: Any) -> str:
 
 
 def drawn_on(page) -> List[Dict[str, Any]]:
-    """[{"level", "bbox", "title"}] of a sheet that draws several floors, told apart by the proof the reading itself asks for; [] otherwise."""
+    """[{"level", "bbox", "title", "others"}] of a sheet that draws several floors, told apart by the proof the reading itself asks for; [] otherwise.
+    `others`: where the drawings of the other floors stand."""
     from lib import plan_scale, plan_sheet_roles as R
-    vps = plan_scale.read_sheet(page).viewports
+    vps = list(plan_scale.read_sheet(page).viewports)
     names = sorted({lv for v in vps if (getattr(v, "title", "") or "").strip() and getattr(v, "note", None) is not None for lv in R.title_levels(v.title)})
     if len(names) < 2:
         return []
-    return R.separate_viewports({"levels": names}, vps, page.width, page.height)[0] or []
+    again = R.drawn_again(names, vps)[1]
+    plans = R.separate_viewports({"levels": names}, [v for v in vps if not any(v is x for x in again)], page.width, page.height)[0] or []
+    return [dict(p, others=[q["bbox"] for q in plans if q is not p] + [tuple(v.drawing_bbox) for v in again if p["level"] not in R.title_levels(v.title)]) for p in plans]
 
 
 def own_ink(page) -> Any:
@@ -91,7 +94,7 @@ class Views:
         mine = [p for p in plans if p["level"] == v]
         if len(mine) != 1:
             raise ValueError("the plans of this sheet could not be told apart")
-        return MaskedPage(self.open_page(pg), mine[0]["bbox"], [p["bbox"] for p in plans if p is not mine[0]])
+        return MaskedPage(self.open_page(pg), mine[0]["bbox"], mine[0]["others"])
 
     def apart(self, pages: Dict[Tuple[str, str], dict], floor_of: Callable[[Any], Optional[str]]) -> Dict[Tuple[str, str], dict]:
         """The pages with each plan of a shared sheet by itself. A page only the engineers' parts stand on names its floors in its title and was never split."""

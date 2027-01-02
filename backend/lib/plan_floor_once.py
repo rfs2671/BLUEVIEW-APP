@@ -206,5 +206,23 @@ def not_once(rows: Sequence[Dict[str, Any]]) -> Tuple[str, set]:
     return "", set()
 
 
+#: on a row read from a sheet that has part of its floor on it twice (plan_sheet_roles.drawn_again): the sentence that says so. The take-off gives
+#: such a number as "counted so far, not settled" and reads the rows `as_counted`; whoever does not know how to say that gives no number
+#: (plan_search._not_once), so that it is never said as a count, nor as "at least".
+DRAWN_TWICE = "drawn_twice"
+
+
+def drawn_twice(rows: Sequence[Dict[str, Any]]) -> Tuple[str, set]:
+    """(why the number of these rows is not settled, the pages that have part of a floor on them twice), ("", none) for none"""
+    on = [r for r in rows if isinstance(r.get("payload"), dict) and r["payload"].get(DRAWN_TWICE)]
+    return "; ".join(dict.fromkeys(str(r["payload"][DRAWN_TWICE]) for r in on)), {_row_page(r) for r in on}
+
+
+def as_counted(records: Optional[Sequence[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """The records for the take-off, which holds such numbers itself (plan_takeoff_plain._drawn_twice)."""
+    return [dict(r, payload={k: v for k, v in r["payload"].items() if k != DRAWN_TWICE}) if isinstance(r.get("payload"), dict) and DRAWN_TWICE in r["payload"] else r
+            for r in records or []]
+
+
 #: the end of every such reason
 NOT_ADDED = "their numbers are not added"
