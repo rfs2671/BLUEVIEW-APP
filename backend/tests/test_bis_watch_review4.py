@@ -62,14 +62,22 @@ class _ListEdit(_BIS):
 
 
 class D1RowsCountTheirRealState(unittest.TestCase):
-    def test_live_inserts_count_only_the_two_open_summonses_and_two_open_complaints(self):
+    def test_live_inserts_count_the_open_summonses_and_two_open_complaints(self):
         db, emails = _seed(), []
         db.dob_logs.docs[:] = []            # nothing stored: every BIS row is inserted
         _run(db, _BIS(), "live", emails=emails)
         ecb = [d for d in db.dob_logs.docs if d.get("dataset") == "bis-ecb"]
         self.assertEqual(len(ecb), 20)
+        # Two not corrected, and eight whose correction DOB accepted while the
+        # whole penalty was still due and no hearing had been held (this page,
+        # 2026-11-10). This test used to call those eight closed; OATH had all
+        # eight set for March 18 and June 3, 2027 (lib/ecb_case).
+        accepted = ["39542062P", "39542066M", "39542067Y", "39546512L", "39546525K",
+                    "39546526M", "39546527Y", "39546528X"]
         self.assertEqual(sorted(r["raw_dob_id"] for r in wa_alerts.open_dob_violations(ecb)),
-                         ["39556258Y", "39556260N"])
+                         accepted + ["39556258Y", "39556260N"])
+        self.assertEqual({d["resolution_state"] for d in ecb if d["raw_dob_id"] in accepted},
+                         {"correction_accepted"})
         comp = [d for d in db.dob_logs.docs if d.get("record_type") == "complaint"]
         self.assertEqual(sorted(d["raw_dob_id"] for d in comp if not wa_alerts.is_closed(d)),
                          ["3A88489", "3A88492"])

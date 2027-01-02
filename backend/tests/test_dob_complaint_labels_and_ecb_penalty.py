@@ -183,7 +183,7 @@ class EverySurfaceSaysSo(unittest.TestCase):
         self.assertIn("penalty_hearing_pending", server.DOBLogResponse.model_fields)
         src = (Path(__file__).resolve().parents[2] / "frontend" / "app" / "project" / "[id]"
                / "dob-logs.jsx").read_text(encoding="utf-8")
-        self.assertEqual(src.count("log.penalty_hearing_pending"), 2)      # the amount and the row
+        self.assertEqual(src.count("log.penalty_hearing_pending"), 3)      # the amount, the row, "still owed"
         self.assertEqual(src.count("tc('penaltyHearingPending')"), 2)
         for f, text in (("en.js", "penaltyHearingPending: '(hearing pending)'"),
                         ("es.js", "penaltyHearingPending: '(audiencia pendiente)'")):

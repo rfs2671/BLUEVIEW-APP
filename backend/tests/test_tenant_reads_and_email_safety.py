@@ -143,7 +143,7 @@ def test_no_template_carries_markup_from_a_value(trigger):
 
 
 def test_the_renewal_digest_escapes_the_company():
-    alert = types.SimpleNamespace(kind=renewal_digest.AlertKind.PERMIT_1YR, threshold_days=5,
+    alert = types.SimpleNamespace(kind=renewal_digest.AlertKind.PERMIT_1YR, threshold_days=5, days=5,
                                   expiry_label="Permit", expiry_date=DAY, permit_job_number=LINK,
                                   project_name=LINK)
     assert LINK not in renewal_digest.digest_html([alert], LINK)
