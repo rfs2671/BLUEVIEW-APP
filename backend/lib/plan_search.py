@@ -2659,6 +2659,9 @@ def _not_once(fam: GlyphFamily, tags: Sequence[str]) -> Tuple[str, set]:
     """(why the building's sum of one of these tags is no count: a floor stands on two sheets of it, or it may be the end of a longer
     tag; the sheets), or ("", none)"""
     for t in tags:
+        why, on = plan_floor_once.drawn_twice(_resolved(fam, [t]))
+        if why:
+            return why, on
         if t in fam.shared:
             return fam.shared[t]
         if t in fam.cut:
@@ -3891,9 +3894,12 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
             continue
         per_tag = [(t, _floor_count(book, fam, [t], k)) for t in fam.tags]
         per_tag = [(t, n) for t, n in per_tag if n]
+        here = [r for r in fam.rows if _row_floor(r) == k]
+        twice = plan_floor_once.drawn_twice([r for r in _resolved(fam, fam.tags) if _row_floor(r) == k])[0]
+        if twice and not per_tag:
+            out.append((f"floor {k}", f"{label}: not settled ({twice}). State no number"))
         if not per_tag:
             continue
-        here = [r for r in fam.rows if _row_floor(r) == k]
         text = f"{label}: " + ", ".join(f"{_type_name(t)} {_said(n, here, [t], 'open')}" for t, n in per_tag)
         if len(per_tag) > 1:
             text += f"; {_said(sum(n for _t, n in per_tag), here, fam.tags, 'open')} in all"
@@ -3940,6 +3946,9 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
                 text += f"; {_said(n, fam.rows, fam.tags, 'open_any')} in all"
             text += _person_text(fam.rows)
             out.append(("building", text))
+        twice = plan_floor_once.drawn_twice(_resolved(fam, fam.tags))[0]
+        if twice:
+            out.append(("building", f"Whole building: not settled ({twice}). State no number for the types on that floor"))
     return out
 
 

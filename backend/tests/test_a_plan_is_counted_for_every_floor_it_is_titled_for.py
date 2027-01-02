@@ -189,7 +189,10 @@ def test_two_floors_on_the_architects_sheet_and_one_on_the_other():
 # ── one floor drawn twice on one sheet ──────────────────────────────────────
 
 AGAIN = ["3RD FLOOR REFLECTED CEILING PLAN", "REFLECTED CEILING PLAN", "3RD FLOOR FINISH PLAN", "3RD FLOOR FURNITURE PLAN", "3RD FLOOR DEMOLITION PLAN", "EXISTING 3RD FLOOR PLAN",
-         "ENLARGED 3RD FLOOR PLAN", "3RD FLOOR PARKING LAYOUT", "3RD FLOOR DIMENSION PLAN", "3RD FLOOR PLAN EAST"]
+         "3RD FLOOR DIMENSION PLAN", "EXISTING / DEMOLITION PLAN", "3RD FLR. R.C.P.", "3RD FLOOR LIGHTING & POWER PLAN", "PROPOSED 3RD FLOOR REFLECTED CEILING PLAN"]
+#: a word that names a part of the building, or that nobody knows: the other drawing may be another part, and is never left out
+MAY_BE_ANOTHER_PART = ["3RD FLOOR PLAN - EAST", "3RD FLOOR PLAN PART B", "3RD FLOOR ANNEX PLAN", "3RD FLOOR PLAN TOWER B", "PARTIAL 3RD FLOOR PLAN", "3RD FLOOR REFLECTED CEILING PLAN - EAST",
+                       "3RD FLOOR PLAN 2", "3RD FLOOR PLAN NORTH OF MATCH LINE", "EAST WING 3RD FLOOR FINISH PLAN", "3RD FLOOR LOBBY FINISH PLAN"]
 
 
 @pytest.mark.parametrize("second", AGAIN)
@@ -207,17 +210,41 @@ def test_the_floors_own_plan_is_read_and_the_other_drawing_left_out(second, firs
     assert "PROPOSED" in words and len(pg.drawings) < len(drawn(*caps).drawings) - 5
 
 
+@pytest.mark.parametrize("title,is_", [("3RD FLOOR PLAN", "own"), ("PROPOSED THIRD FLOOR CONSTRUCTION PLAN", "own"), ("TYPICAL 3RD-7TH FLOOR PLAN", "own"), ("FLOORS 3 THRU 7 PLAN", "own"), ("CELLAR PLAN", "own"),
+                                       ("SUB-CELLAR FLOOR PLAN", "own"), ("LEVEL 2 - FLOOR PLAN", "own"), ("3RD FLOOR FLOOR FINISH PLAN", "other"), ("1ST FLOOR PLAN (REFLECTED CEILING)", "other"),
+                                       ("3RD FLOOR PLAN & REFLECTED CEILING PLAN", ""), ("3RD FLOOR AND CEILING PLAN", ""), ("EXISTING AND PROPOSED 3RD FLOOR PLAN", ""), ("3RD FLOOR CONSTRUCTION & FINISH PLAN", ""),
+                                       ("3RD FLOOR PLAN A", ""), ("SITE PLAN", ""), ("", "own"), *[(t, "") for t in MAY_BE_ANOTHER_PART], *[(t, "other") for t in AGAIN]])
+def test_a_title_is_understood_to_its_last_word_or_it_is_not(title, is_):
+    assert R.title_work(title) == is_
+
+
 def held(got):
-    return [(str(p["sheet_number"]), list(f)) for p, f in got[1]["drawn_twice"]]
+    return [(str(p["sheet_number"]), list(f)) for p, f, _parts in got[1]["drawn_twice"]]
 
 
-@pytest.mark.parametrize("pair", [("3RD FLOOR PLAN - OPTION A", "3RD FLOOR PLAN - OPTION B"), ("3RD FLOOR PLAN", "3RD FLOOR PLAN"), ("3RD FLOOR PLAN", "3RD FLOOR PLAN TOWER B")])
+def may_be_parts(got):
+    return [parts for _p, _f, parts in got[1]["drawn_twice"]]
+
+
+@pytest.mark.parametrize("second", MAY_BE_ANOTHER_PART)
+@pytest.mark.parametrize("partner", [True, False])
+def test_a_drawing_that_may_be_another_part_of_the_floor_is_never_left_out(second, partner):
+    """(a part left out is missing without a word; a part that may be there twice is held, and says so)"""
+    for caps in (["3RD FLOOR PLAN", second], [second, "3RD FLOOR PLAN"]):
+        got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN", caps), *([("M-103.00", "3RD FLOOR MECHANICAL PLAN")] if partner else []))
+        q = next(x for x in [*got[0], *(a for a, _m in got[1]["pairs"])] if "103" in x["sheet_number"])
+        assert held(got) == [("A-103.00", ["3"])] and may_be_parts(got) == [True] and not refused(got)
+        assert q["sheet_number"] == "A-103.00" and not q.get("viewport_bbox") and not q.get("drawn_again")
+
+
+@pytest.mark.parametrize("pair", [("3RD FLOOR PLAN - OPTION A", "3RD FLOOR PLAN - OPTION B"), ("3RD FLOOR PLAN", "3RD FLOOR PLAN"), ("3RD FLOOR PLAN", "ENLARGED 3RD FLOOR PLAN"), ("3RD FLOOR PLAN", "3RD FLOOR PARKING LAYOUT"),
+                                  ("3RD FLOOR PLAN", "PROPOSED 3RD FLOOR PLAN"), ("3RD FLOOR PLAN", "3RD FLOOR CONSTRUCTION PLAN")])
 @pytest.mark.parametrize("partner", [True, False])
 def test_two_drawings_of_a_floor_that_nobody_can_choose_between_keep_their_count_and_settle_nothing(pair, partner):
     got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN", list(pair)), *([("M-103.00", "3RD FLOOR MECHANICAL PLAN")] if partner else []))
     assert counted(got)[("A", "3")] == 1 and counted(got)[("M", "3")] == int(partner) and not refused(got) and not got[1].get("not_apart")
     q = next(x for x in [*got[0], *(a for a, _m in got[1]["pairs"])] if "103" in x["sheet_number"])
-    assert held(got) == [("A-103.00", ["3"])] and q["sheet_number"] == "A-103.00" and not q.get("viewport_bbox")
+    assert held(got) == [("A-103.00", ["3"])] and q["sheet_number"] == "A-103.00" and not q.get("viewport_bbox") and may_be_parts(got) == [False]
 
 
 def test_the_walls_of_a_sheet_that_is_no_floors_plan_are_held_too():
@@ -238,20 +265,21 @@ def one_drawing(*captions):
 
 
 @pytest.mark.parametrize("captions,floors", [(["1ST FLOOR PLAN", "1ST FLOOR PARKING LAYOUT"], ["1"]), (["1ST FLOOR", "1ST FLOOR PARKING"], ["1"]), (["1ST FLOOR PLAN", "1ST FLOOR LOBBY SECTION"], None),
-                                             (["1ST FLOOR PLAN", "STAIR A PLAN"], None), (["1ST FLOOR PLAN - TOWER A", "1ST FLOOR PLAN - TOWER B"], None)])
+                                             (["1ST FLOOR PLAN", "STAIR A PLAN"], None), (["1ST FLOOR PLAN - TOWER A", "1ST FLOOR PLAN - TOWER B"], ["1"])])
 def test_a_part_drawn_again_that_is_not_told_apart_is_held(monkeypatch, captions, floors):
     sheet = one_drawing(*captions)
     alone, paired, _ = GP.resolve_arch_only(D.pair_plan_sheets([row("A-101.00", "1ST FLOOR PLAN", 1)]), GP.masked(lambda p: sheet))
     assert len(alone) == 1 and alone[0]["sheet_number"] == "A-101.00" and not paired["refused"]
-    assert [f for _p, f in paired["drawn_twice"]] == ([floors] if floors else [])
+    assert [(f, parts) for _p, f, parts in paired["drawn_twice"]] == ([(floors, "TOWER" in captions[0])] if floors else [])
 
 
-@pytest.mark.parametrize("pair", [("3RD FLOOR PLAN - TOWER A", "3RD FLOOR PLAN - TOWER B"), ("3RD FLOOR PLAN EAST", "3RD FLOOR PLAN WEST"), ("3RD FLOOR PLAN", "TYPICAL STAIR SECTION"),
-                                  ("3RD FLOOR PLAN", "SITE PLAN"), ("3RD FLOOR PLAN", "3RD FLOOR BATHROOM ELEVATIONS")])
-def test_two_places_are_not_one_floor_drawn_twice(pair):
+@pytest.mark.parametrize("pair,parts", [(("3RD FLOOR PLAN - TOWER A", "3RD FLOOR PLAN - TOWER B"), True), (("3RD FLOOR PLAN EAST", "3RD FLOOR PLAN WEST"), True), (("3RD FLOOR PLAN", "TYPICAL STAIR SECTION"), False),
+                                        (("3RD FLOOR PLAN", "SITE PLAN"), False), (("3RD FLOOR PLAN", "3RD FLOOR BATHROOM ELEVATIONS"), False)])
+def test_two_parts_of_a_floor_are_both_read_and_held_and_another_kind_of_drawing_is_no_part(pair, parts):
     got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN", list(pair)), ("M-103.00", "3RD FLOOR MECHANICAL PLAN"))
     a, _m = next(p for p in got[1]["pairs"] if p[0]["sheet_number"] == "A-103.00")
-    assert not a.get("viewport_bbox") and not refused(got)
+    assert not a.get("viewport_bbox") and not a.get("drawn_again") and not refused(got)
+    assert may_be_parts(got) == ([True] if parts else [])
 
 
 def test_a_roof_beside_the_roof_with_its_bulkhead_is_two_places():
@@ -314,6 +342,64 @@ def test_the_pass_writes_the_sheet_and_its_floors_for_the_takeoff():
     item = H.sheets_not_read({"filed": {"sheet_failures": [{"sheet": "A-101.00", "file_name": "SET.pdf", "page_number": 9, "step": I.TWICE, "floors": ["1"], "why": f"A-101.00: {I.drawn_twice(['1'])}"}]}})
     assert H.unread_list(item)[0]["floors"] == ["1"] and H.unread_list(item)[0]["step"] == I.TWICE
     assert [I.drawn_twice(f).split(" is ")[0] for f in (["3"], ["3", "4"], ["roof"])] == ["part of the 3rd floor", "part of floors 3 and 4", "part of the roof"]
+
+
+# ── what a person is given of such a line, wherever he reads it ─────────────
+
+def a_takeoff(*, twice=(), left_out=(), lines=()):
+    from lib import plan_takeoff_export as E
+    lines = list(lines) or [a_line("Doors & windows", "D1", 5, "A-101.00, A-102.00"), a_line("Doors & windows", "D1", 3, "A-101.00", level="1ST FLOOR PLAN"),
+                            a_line("Doors & windows", "D1", 2, "A-102.00", level="2ND FLOOR PLAN")]
+    item = lambda step, sheet, f, why: {"kind": H.SHEET_NOT_READ, "sheet": sheet, "track": "filed", "subject": f"{step} SET.pdf p1", "detail": f"{sheet}: {why}", "floors": [f]}      # noqa: E731
+    return E.Takeoff(lines, [], not_read=H.unread_list([item(I.TWICE, s, f, I.drawn_twice([f])) for s, f in twice] + [item(I.LEFT_OUT, s, f, why) for s, f, why in left_out]))
+
+
+def test_no_way_out_of_the_app_calls_such_a_number_at_least():
+    import io
+    import re
+    import openpyxl
+    from lib import plan_takeoff_export as E, plan_takeoff_pick as K, plan_takeoff_plain as P
+    tk = a_takeoff(twice=[("A-101.00", "1")])
+    src = K.source(tk)
+    assert [(r.qty, r.minimum, r.checked) for r in src.plain.rows] == [(5, False, False)]
+    for floors in ((), ("1",), ("1", "2")):
+        for r in K.view(K.pick(src, floors=floors))["rows"]:
+            assert r["so_far"] and not r["at_least"] and not r["checked"] and "drawn twice" in r["why"] and "at least" not in r["why"].lower(), r
+    other = K.view(K.pick(src, floors=("2",)))["rows"]
+    assert [(r["qty"], r["checked"], r.get("so_far")) for r in other] == [(2, True, None)]        # (the floor that is drawn once is settled)
+    page = re.sub(r"<[^>]+>", " ", P.html(src.plain))
+    legend = [m.start() for m in re.finditer(r"(?i)at least", page) if "that there may be more on it" not in page[m.start():m.start() + 60]]
+    assert not legend and "counted so far, not settled" in page and "drawn twice" in page
+    for ws in openpyxl.load_workbook(io.BytesIO(E.write(tk))):
+        for cells in ws.iter_rows(values_only=True):
+            said = " | ".join(str(c) for c in cells if c is not None)
+            assert "at least" not in said.lower() or "that there may be more on it" in said, (ws.title, said)
+            if ws.title.startswith("Details") and " D1 " in f" {said} " and "1ST FLOOR" in said:
+                assert "not settled" in said and "drawn twice" in said, (ws.title, said)
+
+
+def test_the_assistant_gives_no_number_that_may_be_counted_twice():
+    from lib import plan_floor_once as FO
+    from tests import test_the_assistant_says_the_takeoffs_count as A
+    rows = A.proven("7")
+    first = {r["page_id"] for r in rows if r.get("record_type") == "glyph"}
+    for r in rows:
+        if r.get("record_type") == "glyph" and r["page_id"] == sorted(first)[0]:
+            r["payload"][FO.DRAWN_TWICE] = I.drawn_twice(["1"])
+    c = A.Chat(rows)
+    shown = c.ask("WH-1")
+    assert "no settled number, because" in shown and "drawn twice" in shown and "at least" not in shown.split("WH-1: no settled number")[1].split("\n")[0]
+    for text in ("WH-1: at least 5.", "There are 5 WH-1.", A.BOTH):
+        assert c.sent(text)[1] != "grounded", text
+    assert all(FO.DRAWN_TWICE not in r.get("payload", {}) for r in FO.as_counted(rows))
+
+
+def test_a_drawing_that_is_left_out_is_named_in_the_list_of_what_is_not_used():
+    from lib import plan_takeoff_plain as P
+    why = "1ST FLOOR REFLECTED CEILING PLAN is not used: its floor is counted from 1ST FLOOR PLAN"
+    got = P.plain(a_takeoff(left_out=[("A-101.00", "1", why)]))
+    assert [(r.qty, r.checked, bool(r.so_far)) for r in got.rows] == [(5, True, False)]
+    assert any("1ST FLOOR REFLECTED CEILING PLAN" in n.what for n in got.not_checked)
 
 
 # ── whatever the titles, no sheet is read twice for a floor ─────────────────

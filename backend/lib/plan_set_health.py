@@ -78,7 +78,7 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from lib.plan_isolation import TWICE
+from lib.plan_isolation import LEFT_OUT, TWICE
 from lib.plan_text import SEVERAL_NUMBERS, looks_like_a_sheet_number, one_trade
 
 COLLECTION = "plan_set_health"
@@ -752,7 +752,7 @@ def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
     """One item per sheet step that failed, from the pass's track summaries."""
     return [{"kind": SHEET_NOT_READ, "sheet": f.get("sheet"), "track": track,
              "subject": f"{f.get('step')} {f.get('file_name')} p{f.get('page_number')}",
-             "detail": f.get("why"), **({"floors": list(f["floors"])} if f.get("floors") else {})}
+             "detail": f.get("why"), **({"floors": list(f["floors"])} if f.get("floors") else {}), **({"parts": True} if f.get("parts") else {})}
             for track, s in sorted((tracks or {}).items()) for f in (s or {}).get("sheet_failures") or []]
 
 
@@ -984,7 +984,7 @@ def _of_several(why: str) -> str:
 
 
 #: steps whose failure leaves no quantity short (they draw; they do not count)
-_NO_QUANTITY = ("stairs", "level")
+_NO_QUANTITY = ("stairs", "level", LEFT_OUT)
 
 
 def structure_not_read(results: Dict[str, dict], error: Optional[BaseException] = None,
@@ -1012,7 +1012,7 @@ def unread_list(items: Iterable[dict]) -> List[dict]:
                         "why": str(it.get("detail") or f"{name} could not be read"),
                         "quantity": step not in _NO_QUANTITY and it.get("can_hold", True)})
             if step == TWICE:
-                out[-1]["floors"] = list(it.get("floors") or [])
+                out[-1].update(floors=list(it.get("floors") or []), parts=bool(it.get("parts")))
             if step in NOTES:
                 out[-1].update(note=NOTES[step], floors=list(it.get("floors") or []), structural=bool(it.get("structural")),
                                trades=list(it.get("trades") or []), own=list(it.get("own") or []), only=list(it.get("only") or []), file=it.get("file"),

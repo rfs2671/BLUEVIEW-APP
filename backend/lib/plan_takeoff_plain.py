@@ -25,7 +25,7 @@ from lib.plan_printed_count import AGAIN as _DRAWN_AGAIN, SAID as _SAID
 from lib import plan_floor_order as FO
 from lib import plan_light_said as _pls
 from lib import plan_takeoff_pipes as _pipes, plan_words as _W
-from lib.plan_isolation import TWICE
+from lib.plan_isolation import LEFT_OUT, TWICE
 from lib.plan_text import SHEET_LEAD
 
 SET_NAME = {"filed": "City-filed drawings", "latest": "Latest drawings"}
@@ -134,6 +134,7 @@ class Item(NamedTuple):
     unfinished: Tuple[str, ...] = ()   # floors whose walls are not finished: their cell is "at least"
     so_far: Tuple[str, ...] = ()   # floors where a person said that walls are missing or wrong: the number can be too high as well as too low,
     #                                so it is "counted so far, not settled" (lib.plan_wall_confirm.SO_FAR) and never "at least"
+    open_why: Optional[str] = None   # of a row with `so_far` floors: why its other floors are open as well, "" when they are settled, None when nobody said
     total: bool = False     # the sum of the rows above it (or a part of them by another name): not a type of its own
 
     checked_by: Tuple[str, ...] = ()        # the people who confirmed EVERY line of this row from the drawing
@@ -1031,24 +1032,60 @@ def _sheets_said(sheets: Sequence[str]) -> str:
     return f"sheet {its[0]}" if len(its) == 1 else f"sheets {', '.join(its[:-1])} and {its[-1]}"
 
 
+def _twice_hits(u: dict, trade: str, sheets: Optional[Sequence[str]], sk: str) -> bool:
+    """Is what `trade` counted on `sheets` (None: anywhere in the set) counted on a sheet `u` that has part of its floor on it twice? The sheet's own
+    trade, and a trade that has no sheet of its own among them."""
+    from lib import plan_sheet_kind as K
+    code = {TRADE_NAME[k]: set(v) for k, v in _TAKEN_FROM.items()}.get(TRADE_NAME.get(trade, trade), set())
+    of = lambda sheet: set(K.disciplines_of({"sheet_number": str(sheet or "").split(" [level")[0]}))      # noqa: E731
+    own = of(u["sheet"])
+    if which_set(u.get("track") or "filed") != sk or sheets is not None and str(u["sheet"]) not in sheets:
+        return False
+    return not own & {"A", "M", "P", "S"} or bool(own & code) or sheets is not None and not any(of(x) & code for x in sheets)
+
+
+def _twice_words(us: Sequence[dict], on: Any) -> List[str]:
+    """What is said of these sheets, one sentence for those that have a part twice and one for those whose two drawings may be two parts."""
+    from lib.plan_isolation import drawn_twice
+    out = []
+    for parts in (False, True):
+        mine = [u for u in us if bool(u.get("parts")) == parts]
+        if mine:
+            out.append(on(mine, lambda where: drawn_twice(list(dict.fromkeys(f for u in mine for f in u.get("floors") or [])), where, parts)))
+    return out
+
+
+def twice_said(not_read: Sequence[dict], trade: str, sheets: Optional[str], track: str) -> str:
+    """For a line of the detailed sheets: why its number is not settled, "" when no sheet it was counted on has part of a floor on it twice."""
+    from lib.plan_isolation import TWICE
+    on = None if sheets is None else [x.strip() for x in str(sheets or "").split(",")]
+    us = [u for u in not_read or () if u.get("step") == TWICE and _twice_hits(u, trade, on, which_set(track or "filed"))]
+    return "counted so far, not settled: " + "; ".join(_twice_words(us, lambda mine, say: say(_sheets_said([u["sheet"] for u in mine])))) if us else ""
+
+
+def _left_out_drawings(rows: Sequence["Item"], not_read: Sequence[dict]) -> List["NotChecked"]:
+    """A drawing that is not used because its floor is counted from another one on the same sheet is named in the list, and leaves no total short."""
+    out = []
+    for u in not_read:
+        sk = which_set(u.get("track") or "filed")
+        its = [TRADE_NAME[k] for k in _TAKEN_FROM if _twice_hits(u, k, None, sk)]
+        its = list(dict.fromkeys(t for t in its if any(r.set_key == sk and r.trade == t for r in rows))) or its[:1] or [NO_TRADE]
+        out.append(NotChecked(sk, ", ".join(its), f"sheet {u['why']}", 1, kind="named", noun=("drawing", "drawings"), places=tuple((sk, t) for t in its)))
+    return out
+
+
 def _drawn_twice(rows: List["Item"], not_read: Sequence[dict], lines: Sequence[Any] = ()) -> Tuple[List["Item"], List["NotChecked"]]:
     """A SHEET WITH PART OF A FLOOR ON IT TWICE IS COUNTED, AND NOTHING COUNTED ON IT IS SETTLED: the number stays, can be too high, and says
     why (lib.plan_sheet_roles.drawn_again). The sheet's own trade, and what another trade counted on this sheet without a sheet of its own."""
-    from lib import plan_sheet_kind as K
     from lib.plan_isolation import drawn_twice
     rows, out = list(rows), []
     on_row: Dict[int, List[dict]] = defaultdict(list)
-    code = {TRADE_NAME[k]: v for k, v in _TAKEN_FROM.items()}
-    of = lambda sheet: set(K.disciplines_of({"sheet_number": str(sheet or "").split(" [level")[0]}))      # noqa: E731
     for u in not_read:
-        sk, own, floors = which_set(u.get("track") or "filed"), of(u["sheet"]), u.get("floors") or []
+        sk, floors = which_set(u.get("track") or "filed"), u.get("floors") or []
         here = {_row_floor(f) for f in floors}
-        hit = {t for t, its in code.items() if not own & {"A", "M", "P", "S"} or own & set(its)}
-        for ln in lines:
-            sheets = [x.strip() for x in str(getattr(ln, "sheets", "") or "").split(",")]
-            trade = TRADE_NAME.get(ln.trade, ln.trade)
-            if str(u["sheet"]) in sheets and which_set(getattr(ln, "track", None) or ln.set_label) == sk and not any(of(x) & set(code.get(trade, "")) for x in sheets):
-                hit.add(trade)
+        hit = {TRADE_NAME[k] for k in _TAKEN_FROM if _twice_hits(u, k, None, sk)}
+        hit |= {TRADE_NAME.get(ln.trade, ln.trade) for ln in lines if which_set(getattr(ln, "track", None) or ln.set_label) == sk
+                and _twice_hits(u, ln.trade, [x.strip() for x in str(getattr(ln, "sheets", "") or "").split(",")], sk)}
         touched = []
         for i, r in enumerate(rows):
             at = [f for f, _q in r.floors if f in here]
@@ -1057,11 +1094,11 @@ def _drawn_twice(rows: List["Item"], not_read: Sequence[dict], lines: Sequence[A
             on_row[i].append(dict(u, at=at or sorted(here)))
             touched.append(r.trade)
         places = tuple((sk, t) for t in dict.fromkeys(touched)) or ((sk, next((t for t in TRADE_NAME.values() if t in hit), NO_TRADE)),)
-        out.append(NotChecked(sk, ", ".join(t for _s, t in places), f"sheet {u['sheet']}: {drawn_twice(floors)}", 1, kind="named", noun=("sheet", "sheets"), places=places))
+        out.append(NotChecked(sk, ", ".join(t for _s, t in places), f"sheet {u['sheet']}: {drawn_twice(floors, parts=bool(u.get('parts')))}", 1, kind="named", noun=("sheet", "sheets"), places=places))
     for i, us in on_row.items():
         r, at = rows[i], [f for u in us for f in u["at"]]
-        said = drawn_twice(list(dict.fromkeys(f for u in us for f in u.get("floors") or [])), "this sheet" if len(us) == 1 else "these sheets")
-        said = f"{said[:1].upper()}{said[1:]} ({_sheets_said([u['sheet'] for u in us])})"
+        said = "; ".join(w[:1].upper() + w[1:] for w in _twice_words(us, lambda mine, say: f"{say('this sheet' if len(mine) == 1 else 'these sheets')} "
+                                                                                           f"({_sheets_said([u['sheet'] for u in mine])})"))
         before = (_open_reason(r) if r.so_far or " - " in r.minimum_why else r.minimum_why or AT_LEAST_WHY.split(" - ", 1)[1]) if r.minimum else "" if r.checked else r.why
         why = "; ".join(x.rstrip(".") for x in (said, before) if x)
         if r.qty is None:                       # (no number for the building already, for a reason of its own: the floor's number is held)
@@ -1071,6 +1108,7 @@ def _drawn_twice(rows: List["Item"], not_read: Sequence[dict], lines: Sequence[A
         # (as where a person says that walls are wrong: it can be too high as well as too low, so it is never "at least")
         rows[i] = r._replace(checked=False, minimum=True, exact="", why="", what=r.what.removesuffix(AT_LEAST_NAME), so_far=tuple(dict.fromkeys([*r.so_far, *at])),
                              unfinished=tuple(dict.fromkeys([*r.unfinished, *(f for f in at if f in dict(r.floors))])),
+                             open_why=r.open_why if r.so_far else "" if r.checked else r.minimum_why or r.why or AT_LEAST_WHY,
                              minimum_why=f"No, {_fmt(r.qty)} {'' if r.unit == 'each' else r.unit + ' '}counted so far, not settled: {why}")
     return rows, out
 
@@ -1246,7 +1284,7 @@ def _walls_not_whole(qty: float, unit: str, reasons: Sequence[str], so_far: Sequ
 
 def _open_reason(r: "Item") -> str:
     """The reason of such a figure, without its number."""
-    return r.minimum_why.split(": " if r.so_far else " - ", 1)[-1]
+    return (r.minimum_why or r.why).split(": " if r.so_far else " - ", 1)[-1]
 
 
 def _doubted(fs: Sequence[dict]) -> List[str]:
@@ -1855,10 +1893,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                              minimum_why=("" if not short else f"At least this much - {t.missing}" if columns else _risers_missing(tr, t)), **by))
     riser_rows, riser_left, riser_look = _pipes.items(getattr(takeoff, "pipes", ()), which_set)
     rows += riser_rows
-    twice = [u for u in getattr(takeoff, "not_read", ()) or () if u.get("step") == TWICE]
-    rows, unread = _with_unread(rows, [u for u in getattr(takeoff, "not_read", ()) or () if u.get("step") != TWICE])
-    rows, again = _drawn_twice(rows, twice, takeoff.lines)
-    unread += again
+    of_step = lambda *steps: [u for u in getattr(takeoff, "not_read", ()) or () if u.get("step") in steps]      # noqa: E731
+    rows, unread = _with_unread(rows, [u for u in getattr(takeoff, "not_read", ()) or () if u.get("step") not in (TWICE, LEFT_OUT)])
+    rows, again = _drawn_twice(rows, of_step(TWICE), takeoff.lines)
+    unread += again + _left_out_drawings(rows, of_step(LEFT_OUT))
     rows = _with_title_only(rows, getattr(takeoff, "title_only", ()) or ())
     order = {v: i for i, v in enumerate(TRADE_NAME.values())}
     rank = {k: i for i, k in enumerate(SET_ORDER)}
@@ -1997,6 +2035,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
     arows, aleft = area_rows(printed, _sheet_floors(takeoff))
+    # A NUMBER THAT CAN BE TOO HIGH IS NOT "AT LEAST", for whoever reads the mark and not the words
+    rows = [r._replace(minimum=False, why=r.minimum_why or r.why, minimum_why="") if r.so_far and r.minimum else r for r in rows]
     figures = [n for n in notc if something_else(n)]
     notc = [n for n in notc if not something_else(n)]
     return Plain(rows, unread + list(notc), height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows),
@@ -2082,7 +2122,7 @@ def printed_who(q: "PrintedRoom") -> str:
 def _counted_words(rows: Sequence[Item]) -> str:
     """How many rows of these show a number, those that are sure and those that are "at least" apart."""
     rows = [r for r in rows if not is_sum_row(r)]
-    sure, open_ = sum(1 for r in rows if r.checked), [r for r in rows if not r.checked and r.minimum and r.qty is not None]
+    sure, open_ = sum(1 for r in rows if r.checked), [r for r in rows if not r.checked and (r.minimum or r.so_far) and r.qty is not None]
     parts = [(sum(1 for r in open_ if not r.so_far), "\"at least\""), (sum(1 for r in open_ if r.so_far), "not settled")]
     if not sure:
         return "No count is final yet: " + " and ".join(f"{n} {'is' if n == 1 else 'are'} {w}" for n, w in parts if n) if open_ else "No items are counted"
@@ -2176,8 +2216,8 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
             summed = [r for r in rows if r.total and r.qty is not None]      # walls counted by the foot: no "types" among them
             rows = [r for r in rows if not r.total]
             exact = [r for r in rows if r.checked]
-            least, so_far = [r for r in rows if r.minimum and not r.so_far], [r for r in rows if r.minimum and r.so_far]
-            none = [r for r in rows if not r.checked and not r.minimum]
+            least, so_far = [r for r in rows if r.minimum and not r.so_far], [r for r in rows if r.so_far and r.qty is not None]
+            none = [r for r in rows if not r.checked and not r.minimum and not any(r is x for x in so_far)]
             total = len(rows) + tgaps
             if total:
                 line = f"{label}: {len(exact)} of {_plural(total, 'type', 'types')} counted"
@@ -2382,7 +2422,7 @@ BY_FLOOR_INTRO = ("The same numbers, split by floor. The last column is the whol
 
 def by_floor_intro(rows: Sequence["Item"]) -> str:
     """... with the word for a floor whose walls a person said are missing or wrong, where there is one."""
-    return BY_FLOOR_INTRO + (" \"So far, not settled\" means a person said walls are missing or wrong there: the number can still go up or down."
+    return BY_FLOOR_INTRO + (" \"So far, not settled\" means a person said walls are missing or wrong there, or the floor is drawn twice: the number can still go up or down."
                              if any(r.so_far for r in rows) else "")
 
 

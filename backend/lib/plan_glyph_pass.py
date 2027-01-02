@@ -29,7 +29,7 @@ import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from lib.plan_isolation import FATAL, TWICE, WHAT, PlanFileUnavailable, drawn_twice, sheet_failed, sheet_name
+from lib.plan_isolation import FATAL, LEFT_OUT, TWICE, WHAT, PlanFileUnavailable, drawn_twice, sheet_failed, sheet_name
 from lib import plan_align
 from lib import plan_derive as derive
 from lib import plan_emit as emit
@@ -302,10 +302,20 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                          "page_number": page.get("page_number"), "step": what,
                          "why": f"{sheet_name(page)}: {WHAT[what]}", "error": None})
 
-    for page, its in paired.get("drawn_twice") or []:
+    for page, its, parts in paired.get("drawn_twice") or []:
         # a sheet that is read, and has a part of a floor on it twice: its numbers stand, and none of them is settled
         failures.append({"sheet": page.get("sheet_number"), "file_name": page.get("file_name"), "page_number": page.get("page_number"),
-                         "step": TWICE, "floors": list(its), "why": f"{sheet_name(page)}: {drawn_twice(its)}", "error": None})
+                         "step": TWICE, "floors": list(its), "parts": parts, "why": f"{sheet_name(page)}: {drawn_twice(its, parts=parts)}", "error": None})
+    not_used: Dict[Any, tuple] = {}
+    for page in (*arch_only, *(a for a, _m in paired["pairs"])):
+        if page.get("drawn_again"):
+            not_used.setdefault(page.get("page_id") or (page.get("file_id"), page.get("page_number")), (page, page["drawn_again"]))
+    for page, titles in not_used.values():
+        # A DRAWING THAT IS LEFT OUT IS NAMED, whatever the reason
+        sheet, many = str(sheet_name(page)).split(" [level")[0], len(titles) > 1
+        failures.append({"sheet": sheet, "file_name": page.get("file_name"), "page_number": page.get("page_number"), "step": LEFT_OUT, "error": None,
+                         "why": f"{sheet}: the drawing{'s' if many else ''} titled {' and '.join(map(repr, titles))} {'are' if many else 'is'} not used. "
+                                f"{'They show' if many else 'It shows'} a floor that is counted from its own plan on the same sheet"})
 
     door = {"inches": None, "doors": {}, "why": "no door schedule in the set"}
     tell(progress, "stage", stage="door")
@@ -647,6 +657,13 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     if typical:
         for group in (rows, areas, walls, stairs, opening["rows"]):
             mark_typical(group, typical)
+    # (who counts these rows without the take-off's own words gives no number: plan_floor_once.drawn_twice)
+    from lib.plan_floor_once import DRAWN_TWICE
+    twice = {p.get("page_id") or (p.get("file_id"), p.get("page_number")): drawn_twice(its, f"sheet {sheet_name(p)}", parts) for p, its, parts in paired.get("drawn_twice") or []}
+    for r in (*rows, *opening["rows"]) if twice else ():
+        said = twice.get(r.get("page_id") or (r.get("file_id"), r.get("page_number")))
+        if said and isinstance(r.get("payload"), dict):
+            r["payload"][DRAWN_TWICE] = said
     for i, r in enumerate(rows):
         r["ordinal"] = i
         r.setdefault("payload", {})["track"] = track
@@ -790,7 +807,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
     framed: List[Dict[str, Any]] = []
     refused = list(paired["refused"])
     not_apart: List[tuple] = []             # (sheet, the step that says why): its drawings are not told apart
-    twice: List[tuple] = []                 # (sheet, floors): read, and part of them is on it twice
+    twice: List[tuple] = []                 # (sheet, floors, may be two parts of them): read, and part of them is on it twice
 
     mech_in = [*(paired.get("unpaired_mech") or []), *(m for _a, m in paired.get("pairs") or [])]
     floors_of = lambda q: (q.get("sheet_reading") or {}).get("levels") or roles.title_levels(q.get("sheet_title"))      # noqa: E731
@@ -802,11 +819,11 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
         if sum(map(bool, captions)) < 2:
             return [], []
         vps = list(ps.read_sheet(pg).viewports)
-        again, why, floors = roles.drawn_again(levels, vps, pg.width, pg.height, captions)
+        again, why, floors, parts = roles.drawn_again(levels, vps, pg.width, pg.height, captions)
         if again and (whole or len(levels) == 1 and len(_plans_of(vps, again)) != 1):
             again, why = [], "it is read whole" if whole else "its own plan is not one drawing"
         if why:
-            twice.append((p, floors))
+            twice.append((p, floors, parts))
             log.info("%s: part of a floor is drawn twice, and nothing on it is settled: %s", p.get("sheet_number"), why)
         return again, vps
 
@@ -952,7 +969,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             out = [a for a in out if a is not mine[0]]
             unpaired = [x for x in unpaired if x is not m]
     return out, dict(paired, pairs=pairs, refused=refused, unpaired_mech=unpaired, not_apart=not_apart,
-                     drawn_twice=[(p, f) for p, f in twice if any(p is q for q in walls_of) or not any(p is q for q, _w, _r in refused)]), framed
+                     drawn_twice=[(p, f, parts) for p, f, parts in twice if any(p is q for q in walls_of) or not any(p is q for q, _w, _r in refused)]), framed
 
 
 def _plans_of(vps: Sequence[Any], again: Sequence[Any] = ()) -> List[Any]:

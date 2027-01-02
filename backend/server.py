@@ -78640,7 +78640,7 @@ async def _takeoff_says(project_id: str, subject: str, located: List[dict]) -> L
     """The take-off's own words for the marks asked about, where they say more than the located symbols do (lib.plan_chat_counts)."""
     from lib import plan_chat_counts as cc
     try:
-        out = await asyncio.to_thread(cc.at_least, located, subject)
+        out = await asyncio.to_thread(cc.not_settled, located, subject) + await asyncio.to_thread(cc.at_least, located, subject)
         if await asyncio.to_thread(cc.in_doubt, located, subject):
             model = await _count_model_now(str(project_id), CHAT_COUNT_WAIT_S)
             out += await asyncio.to_thread(cc.settled, located, model, await _count_answers(str(project_id)) if model else {}, subject)

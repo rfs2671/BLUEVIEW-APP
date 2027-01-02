@@ -1916,7 +1916,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     {"by_track": {track: lib.plan_takeoff_pipes.read}, "heights"}: a set that has
     them says its pipes by riser, and no longer tag by tag.
     """
-    records = list(records or [])
+    from lib.plan_floor_once import as_counted
+    records = as_counted(records)
     sources = dict(sources or {})
     ctx = _Ctx(records, sources, list(sources.values()), [], [], _qty_readings(records), {})
     gb = S.glyph_books(records)
@@ -2284,13 +2285,14 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
 
     _write_plain(wb, takeoff, project_name, generated, only, picked)
     trades = takeoff.by_trade()
+    not_settled = lambda ln, sheets: _pl.twice_said(takeoff.not_read, ln.trade, sheets, getattr(ln, "track", None) or ln.set_label)      # noqa: E731
     for trade in [] if picked else list(TRADES) + [t for t in trades if t not in TRADES]:
         ws = wb.create_sheet()
         ws.title = details(trade)
         sheet(ws, _COLUMNS + (("How many of each size", "Door numbers") if any(ln.numbers for ln in trades.get(trade, [])) else ()), [
             (ln.item, f"{ln.tag}, {ln.size}" if ln.size else ln.tag, ln.scope, ln.level,
              int(ln.qty) if ln.qty is not None and float(ln.qty).is_integer() else ln.qty,
-             ln.unit, ln.set_label, ln.sheets, ln.source, ln.check, ln.sentence,
+             ln.unit, ln.set_label, ln.sheets, ln.source, *((held, "") if (held := not_settled(ln, ln.sheets)) else (ln.check, ln.sentence)),
              *((ln.sizes, ln.numbers) if any(x.numbers for x in trades.get(trade, [])) else ()))
             for ln in trades.get(trade, [])])
     tr = None if picked else takeoff.trades
@@ -2300,11 +2302,11 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
         for t in _tt.TRADE_SHEETS:
             ws = wb.create_sheet(details(t))
             sheet(ws, _TRADE_COLUMNS, [
-                (l.item, l.detail, l.basis, l.level, l.sheet, l.track, _num(l.qty), l.unit, l.status,
-                 l.method, l.source, l.evidence, l.note) for l in tr.lines if l.trade == t])
+                (l.item, l.detail, l.basis, l.level, l.sheet, l.track, _num(l.qty), l.unit, *(("not settled", l.method, l.source, l.evidence, held) if (held := not_settled(l, l.sheet)) else
+                                                                                 (l.status, l.method, l.source, l.evidence, l.note))) for l in tr.lines if l.trade == t])
         ws = wb.create_sheet(details(TOTALS_SHEET))
         sheet(ws, _TOTAL_COLUMNS, [
-            (t.trade, t.item, t.basis, t.track, _num(t.qty), t.unit, t.parts, t.missing or "nothing withheld")
+            (t.trade, t.item, t.basis, t.track, _num(t.qty), t.unit, t.parts, _pl.twice_said(takeoff.not_read, t.trade, None, t.track) or t.missing or "nothing withheld")
             for t in tr.totals])
         ws = wb.create_sheet(details(OPENINGS_SHEET))
         sheet(ws, _OPENING_COLUMNS, [
