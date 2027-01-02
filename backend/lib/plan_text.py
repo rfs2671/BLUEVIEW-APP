@@ -337,15 +337,18 @@ def rebuild_line(spans: List[Dict[str, Any]]) -> Tuple[str, int]:
     for i, s in enumerate(spans):
         t = s.get("text") or ""
         core = t.strip()
-        if big and core.isdigit() and float(s.get("size") or 0) <= SMALL_RATIO * big:
-            frac = split_stacked_fraction(core)
+        if big and core.isdigit() and (s.get("stacked") or float(s.get("size") or 0) <= SMALL_RATIO * big):
+            # where the digits STAND says it; only spans that come without their places are judged by size alone
+            frac = s["stacked"] if "stacked" in s else split_stacked_fraction(core)
             nxt = (spans[i + 1].get("text") or "") if i + 1 < len(spans) else ""
             prev = "".join(out)
-            if frac and (nxt.lstrip()[:1] in ('"', "'", "″", "′")
+            if frac and (s.get("stacked") or nxt.lstrip()[:1] in ('"', "'", "″", "′")
                          or re.search(r"\d\s*$", prev)):
                 if re.search(r"\d$", prev):
                     out.append(" ")
                 out.append(frac)
+                if nxt[:1].isalpha():
+                    out.append(" ")
                 fixed += 1
                 continue
         out.append(t)
@@ -440,6 +443,94 @@ def _char_extent(ch: Dict[str, Any], d: Tuple[float, float]) -> float:
     return abs((float(ch["x1"]) - float(ch["x0"])) * d[0]) + abs((float(ch["bottom"]) - float(ch["top"])) * d[1])
 
 
+def lettering_height(ch: Dict[str, Any]) -> float:
+    """How tall a character is set, whichever way its line runs. THE one place a character's size is taken from.
+
+    pdfplumber's `size` is the height of the character's box ON THE PAGE. On a line that runs up the sheet that is the
+    character's own step along the line: a 1 and a 2 of one dimension are then different "sizes", an M is twice a 1, and
+    a 12" was read as a small 12 beside a big inch mark - 1/2". On a slanted line it is a mix of the two. The box is
+    |a| adv + |c| f wide and |b| adv + |d| f high (matrix a b c d, step adv, font size f), so what is left of it once the
+    step is taken out is the lettering, and its part across the line is the height. A line that reads across the sheet
+    keeps exactly the number it always had."""
+    size = float(ch.get("size") or 0) or 1.0
+    m = ch.get("matrix")
+    if not m or len(m) < 4:
+        return size
+    a, b, c, d = (float(v) for v in m[:4])
+    if abs(b) <= 1e-6 * abs(a) or not (c or d):
+        return size
+    w, h = float(ch["x1"]) - float(ch["x0"]), float(ch["bottom"]) - float(ch["top"])
+    if abs(size - h) > 0.01 * max(size, h):
+        return size                                   # a font written top to bottom: its size is its width already
+    step = ch.get("adv")
+    if step is None:
+        if abs(a) > 1e-6 * abs(b):
+            return size                               # slanted, and how far it steps is not told
+        step = 0.0                                    # straight up or down: the step has no part in the width
+    step = abs(float(step))
+    across = math.copysign(max(0.0, w - abs(a) * step), c), math.copysign(max(0.0, h - abs(b) * step), d)
+    return abs(a * across[1] - b * across[0]) / math.hypot(a, b) or size
+
+
+#: x its own size: how far apart, across the line, the two halves of a fraction set smaller than its line stand at least,
+#: and how level the digits of one half are
+_STACK_APART, _STACK_LEVEL = 0.5, 0.15
+
+
+def _stacked(chars: List[Dict[str, Any]]) -> Optional[str]:
+    """"n/d" when a run of digits is one over the other by where they STAND, None otherwise. A fraction set smaller than
+    its line has no character of its own size on the baseline to be measured from; its halves are measured from each
+    other."""
+    if len(chars) < 2 or any(c.get("perp") is None or not c["text"].isdigit() for c in chars):
+        return None
+    size = max(c["size"] for c in chars)
+    top, low = min(c["perp"] for c in chars), max(c["perp"] for c in chars)
+    if low - top < _STACK_APART * size:
+        return None
+    up = [c for c in chars if c["perp"] - top <= _STACK_LEVEL * size]
+    down = [c for c in chars if low - c["perp"] <= _STACK_LEVEL * size]
+    if len(up) + len(down) != len(chars):
+        return None
+    num, den = ("".join(c["text"] for c in half) for half in (up, down))
+    n, d = int(num), int(den)
+    return f"{n}/{d}" if d in DENOMINATORS and 0 < n < d and math.gcd(n, d) == 1 else None
+
+
+_INCH = ('"', "\u2033", "\u201d")
+
+
+def _opens_with_a_fraction(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The characters of `b` with `a`'s before them, when `a` is the upper half of the fraction `b` opens with; else None.
+
+    A fraction set as tall as its line, with no whole inches before it (3/4"), starts with its upper half: nothing stands on
+    the line yet, so the lower half is more than a line's wobble away and began a line of its own - a 3, and then a 4". The
+    inch mark after the two says where the line runs: one half stands above it and one below, both before it, one over the
+    other. Anything less is two figures, and stays so."""
+    up = [c for c in a["chars"] if c["text"].strip()]
+    rest = [c for c in b["chars"] if c["text"].strip()]
+    n = next((i for i, c in enumerate(rest) if not c["text"].isdigit()), 0)
+    if not (0 < len(up) <= 2 and 0 < n <= 2 and all(c["text"].isdigit() for c in up) and rest[n]["text"] in _INCH) \
+            or a["d"][0] * b["d"][0] + a["d"][1] * b["d"][1] <= 0.98:
+        return None
+    d, down, mark = b["d"], rest[:n], rest[n]
+    size = max(c["size"] for c in up + down)
+    if min(c["size"] for c in up + down) < size - _SIZE_TOL:
+        return None
+    sx, sy = a["start_c"][0] - b["start_c"][0], a["start_c"][1] - b["start_c"][1]
+    dx, dy = sx * d[0] + sy * d[1], -sx * d[1] + sy * d[0]
+    moved = [dict(c, along=c["along"] + dx, perp=c["perp"] + dy) if c["along"] is not None else c for c in a["chars"]]
+    up = [c for c in moved if c["text"].strip()]
+    step = _FRACTION_PERP_MIN * size
+    above, below = [mark["perp"] - c["perp"] for c in up], [c["perp"] - mark["perp"] for c in down]
+    mid = [sum(c["along"] for c in half) / len(half) for half in (up, down)]
+    num, den = (int("".join(c["text"] for c in half)) for half in (up, down))
+    if min(above + below) < step or max(above + below) > size or abs(mid[0] - mid[1]) > 0.75 * size \
+            or any(not 0 < mark["along"] - c["along"] <= 2.5 * size for c in up + down) \
+            or den not in DENOMINATORS or not 0 < num < den or math.gcd(num, den) != 1:
+        return None
+    return moved + b["chars"]
+
+
 def page_dict_from_chars(chars: List[Dict[str, Any]]) -> Dict[str, Any]:
     """pdfplumber characters -> the blocks/lines/spans shape layout_from_dict
     reads. Pure: a character is a dict with text, size, x0, x1, top, bottom
@@ -450,7 +541,7 @@ def page_dict_from_chars(chars: List[Dict[str, Any]]) -> Dict[str, Any]:
         text = ch.get("text") or ""
         if not text:
             continue
-        size = float(ch.get("size") or 0) or 1.0
+        size = lettering_height(ch)
         d = _char_dir(ch)
         c = _char_center(ch)
         ext = _char_extent(ch, d)
@@ -468,7 +559,10 @@ def page_dict_from_chars(chars: List[Dict[str, Any]]) -> Dict[str, Any]:
             if -_LINE_ALONG_BACK * big <= along <= _LINE_ALONG_MAX * big + cur["last_ext"] and \
                     perp <= _LINE_PERP_MAX * big:
                 gap = along - (cur["last_ext"] + ext) / 2
-                if gap > _SPACE_GAP * min(cur["last_size"], size) and text != " " \
+                # an inch mark ends a figure: the digit after it starts the next one, however close it is lettered
+                ended = text.isdigit() and len(cur["chars"]) > 1 and cur["chars"][-1]["text"] == '"' \
+                    and cur["chars"][-2]["text"].isdigit() and gap > 0
+                if (gap > _SPACE_GAP * min(cur["last_size"], size) or ended) and text != " " \
                         and not cur["chars"][-1]["text"].endswith(" "):
                     cur["chars"].append({"text": " ", "size": cur["last_size"],
                                          "along": None, "perp": None})
@@ -504,11 +598,18 @@ def page_dict_from_chars(chars: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     def spans_of(line_chars):
         spans: List[Dict[str, Any]] = []
+        of: List[List[Dict[str, Any]]] = []
         for c in line_chars:
             if spans and (abs(spans[-1]["size"] - c["size"]) <= _SIZE_TOL or c["text"] == " "):
                 spans[-1]["text"] += c["text"]
+                of[-1].append(c)
             else:
                 spans.append({"text": c["text"], "size": c["size"]})
+                of.append([c])
+        for s, own in zip(spans, of):
+            frac = _stacked([c for c in own if c["text"].strip()]) if s["text"].strip().isdigit() else None
+            if s["text"].strip().isdigit():
+                s["stacked"] = frac               # None: these digits stand on one line, and no slash is made up for them
         return spans
 
     # A MIRRORED LINE IS NOT A LINE. Every step backwards and none forwards is
@@ -528,6 +629,11 @@ def page_dict_from_chars(chars: List[Dict[str, Any]]) -> Dict[str, Any]:
             elif ln["back"] > ln["fwd"]:
                 dropped += 1
                 continue
+        whole = _opens_with_a_fraction(kept[-1], ln) if kept else None
+        if whole:
+            half = kept.pop()
+            ln.update(chars=whole, max_size=max(ln["max_size"], half["max_size"]), x0=min(ln["x0"], half["x0"]),
+                      x1=max(ln["x1"], half["x1"]), top=min(ln["top"], half["top"]), bottom=max(ln["bottom"], half["bottom"]))
         kept.append(ln)
     lines = kept
 
@@ -743,6 +849,7 @@ def page_layouts(pdf_bytes: bytes, *, pages: Optional[Iterable[int]] = None,
             if wanted is not None and i not in wanted:
                 out.append(None)
                 continue
+            from_zero(page)
             tables: List[Dict[str, Any]] = []
             if with_tables:
                 try:
@@ -767,6 +874,36 @@ def page_layouts(pdf_bytes: bytes, *, pages: Optional[Iterable[int]] = None,
 # file from disk, keeps only what the whole file is needed for — each page's
 # text, the sheet profile, the tag vocabulary, the drawing-list index — and
 # parses a page's full layout again only when that page is being indexed.
+
+def page_origin(page) -> Tuple[float, float]:
+    """Where the page's box starts, (0, 0) for nearly every sheet. THE one answer to "how far off are this page's places"."""
+    moved = getattr(page, "_moved_from", None)
+    try:
+        ox, oy = moved or (float(page.bbox[0]), float(page.bbox[1]))
+    except Exception:
+        return 0.0, 0.0
+    return (ox, oy) if abs(ox) > 0.5 or abs(oy) > 0.5 else (0.0, 0.0)
+
+
+def from_zero(page):
+    """`page` (pdfplumber) with every place on it measured from the sheet's own corner.
+
+    A page's box may start anywhere (-1296, 864). pdfplumber adds that start to every letter, line and
+    table it hands over, while the sheet's picture, its width and its height start at 0: a box cut out of the picture at
+    such a place is off the paper, or on another part of it. The start is taken out here, before anything is read, so
+    that no reader has to remember it. page_origin() still says where the box started."""
+    ox, oy = page_origin(page)
+    if not (ox or oy) or hasattr(page, "_moved_from") or hasattr(page, "_objects"):
+        return page                                  # starts at 0, moved already, or its places are handed out already
+    try:
+        for name in ("mediabox", "cropbox", "bbox"):
+            x0, y0, x1, y1 = getattr(page, name)
+            setattr(page, name, (x0 - ox, y0 - oy, x1 - ox, y1 - oy))
+        page._moved_from = (ox, oy)
+    except Exception:                                # a page that is not pdfplumber's: read where it stands
+        pass
+    return page
+
 
 def _open_pdf(source):
     """A path, or a binary stream. The one place the PDF library is imported."""
@@ -838,6 +975,7 @@ def page_facts(page, number: int, pdf_path: str = "") -> Dict[str, Any]:
     itself prints (lib.plan_title_block); None where the page would not read."""
     from lib import plan_outlined_sheet as _pos
     try:
+        from_zero(page)
         L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
                              height=float(page.height), page_number=number)
         _note_origin(L, page)
@@ -1027,13 +1165,11 @@ def ruled_grids(page, min_rows: int = 2, min_cols: int = 3) -> List[Dict[str, An
 
 
 def _note_origin(L: Dict[str, Any], page) -> None:
-    """Record where the page's box starts when that is not (0, 0)."""
-    try:
-        ox, oy = float(page.bbox[0]), float(page.bbox[1])
-    except Exception:
-        return
-    if abs(ox) > 0.5 or abs(oy) > 0.5:
+    """Record where the page's box starts when that is not (0, 0), and whether the layout's places still carry it."""
+    ox, oy = page_origin(page)
+    if ox or oy:
         L["origin"] = [ox, oy]
+        L["from_zero"] = hasattr(page, "_moved_from")
 
 
 def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True, first=None) -> Dict[str, Any]:
@@ -1044,7 +1180,7 @@ def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True, fi
     schedules the text layer cannot read. They carry rectangles only; nothing
     has been read off them yet."""
     with _open_pdf(pdf_path) as pdf:
-        page = pdf.pages[page_number - 1]
+        page = from_zero(pdf.pages[page_number - 1])
         try:
             if first is not None:
                 first(page)
@@ -1184,7 +1320,7 @@ def title_region(layout: Dict[str, Any], cap: int = 3000, own: Optional[str] = N
     # was whatever plan text lay near an edge. 13 of that file's 35 sheets
     # were left without a number. `origin` is set by page_layout_at only when
     # it is not (0, 0), so every other page reads exactly as before.
-    ox, oy = layout.get("origin") or (0.0, 0.0)
+    ox, oy = (0.0, 0.0) if layout.get("from_zero") else layout.get("origin") or (0.0, 0.0)
     if ox or oy:
         blocks = [dict(b, bbox=[b["bbox"][0] - ox, b["bbox"][1] - oy,
                                 b["bbox"][2] - ox, b["bbox"][3] - oy]) for b in blocks]

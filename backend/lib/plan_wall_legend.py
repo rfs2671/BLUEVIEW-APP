@@ -621,7 +621,9 @@ def _sections(lines, found: List[Entry]) -> None:
         """Is a figure printed ACROSS the page? One taller than wide is a height, printed up the sheet - unless it is so
         short (one digit, or a stacked fraction) that its own letters stand taller than it is wide."""
         w, h = bb[2] - bb[0], bb[3] - bb[1]
-        return dim_only(t) is None or h <= w or (h <= 2.0 * w and (len(t) <= 2 or "/" in t))
+        # one half over the other and the inch mark, nothing before them: the tallest figure printed across a page
+        alone = re.fullmatch(r'\d{1,2}/\d{1,2}\s*"', t)
+        return dim_only(t) is None or h <= w or (h <= (2.5 if alone else 2.0) * w and (len(t) <= 2 or "/" in t))
     cells: Dict[int, Dict[str, list]] = {}
     first, last = set(), set()
     for e in found:
