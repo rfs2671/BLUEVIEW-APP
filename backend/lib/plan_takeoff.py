@@ -33,7 +33,6 @@ import numpy as np
 from PIL import Image
 
 from lib import plan_align as PA
-from lib import plan_cells as pc
 from lib import plan_ocr
 from lib import plan_parts as PARTS
 from lib import plan_symbols as psym
@@ -241,8 +240,8 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None, *,
           past_title_block: bool = False):
     """[(text, x, y, box)] over the drawing, in display points.
 
-    THE CROP IS THE SHEET'S OWN: everything left of the title block's
-    full-height rule (plan_cells.title_block_edge), full height. It was a
+    THE CROP IS THE SHEET'S OWN: everything but the title block's strip,
+    where the sheet shows one (lib.plan_sheet_edge). It was a
     fixed 0.20-0.76 x 0.15-0.65 of the page - the same class as the 0.74
     viewport cut that once hid four PTAC units.
 
@@ -260,9 +259,14 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None, *,
     (x0, y0, x1, y1), display space, sweeps part of the sheet.
     """
     W, H = page.width, page.height
-    edge = pc.title_block_edge(segs, W, H)
-    rx0, ry0, rx1, ry1 = region if region is not None else (0, 0, edge, H)
-    rx1, ry1 = min(rx1, W if past_title_block else edge), min(ry1, H)
+    from lib.plan_sheet_edge import of_page
+    where = of_page(page, segs)
+    own = where.box
+    rx0, ry0, rx1, ry1 = region if region is not None else own
+    if past_title_block:
+        rx1, ry1 = min(rx1, W), min(ry1, H)
+    else:
+        rx0, ry0, rx1, ry1 = max(rx0, own[0]), max(ry0, own[1]), min(rx1, own[2]), min(ry1, own[3])
     log.info(f"SWEEP CROP  x {rx0:.0f}..{rx1:.0f} of {W:.0f}   y {ry0:.0f}..{ry1:.0f}"
              f"   rotation {page.rotation}")
     workers = sweep_workers()
@@ -306,12 +310,13 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None, *,
     # lighter pens the text layer's words are often drawn in, and its tiles
     # are the same tiles, placed by the same arithmetic.
     if page.rotation and region is None and ink_below is None:
-        ok, why = frame_check(page, out, (0, 0, edge, H))
-        if not ok and edge < page.width:
+        ok, why = frame_check(page, out, own)
+        if not ok and where.side:
             # AN OUTLINED DRAWING HAS NO WORDS OF ITS OWN TO CHECK AGAINST: the
             # title block's do, on the same page, placed by the same tiles. Its
             # reads are the check's only and are never counted as the drawing's.
-            beside = sweep(page, segs, region=(edge, 0, page.width, H), past_title_block=True)
+            strip = {"right": (own[2], 0, W, H), "left": (0, 0, own[0], H), "bottom": (0, own[3], W, H), "top": (0, 0, W, own[1])}[where.side]
+            beside = sweep(page, segs, region=strip, past_title_block=True)
             ok, why = frame_check(page, out + beside, (0, 0, page.width, H))
         if not ok and why.endswith(", 0 read only elsewhere"):
             # nothing is out of place: the sheet prints too few words of its own to tell by (its lettering is drawn as lines)

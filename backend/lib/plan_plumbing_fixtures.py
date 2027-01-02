@@ -391,28 +391,13 @@ def _tag_words(words, rules, title_edge, wanted: Callable[[str], bool], legend: 
     return out
 
 
-#: the title block's left edge sits this far (pt) left of the first "DRAWN" word of its right-hand column
-TITLE_EDGE_MARGIN = 8.0
-
-
-def _title_edge(page) -> Optional[float]:
-    """The x the title block starts at. Read from the page's WORDS (the column of "DRAWN / SCALE / DATE"
-    in the right quarter of the sheet) - the page's drawings, which the old read used, cost 3 s a sheet
-    to parse and this step reads 25. Measured against the drawing read: Baily P 2303.8 vs 2304.0, Baily A
-    2419.8 vs 2421.0, Legion P 2278.8 vs 2279.0. A sheet with no such word falls back to the drawing read."""
+def _own(page) -> Tuple[Any, Optional[float]]:
+    """(the page for its marks, the x its title block starts at): lib.plan_sheet_edge. (None for a page whose lines cannot be had: nothing is left out)"""
     try:
-        xs = [w[1] for w in page.directed_word_boxes if w[5] == "ltr" and w[0].upper() == "DRAWN"
-              and w[1] > 0.7 * page.width]
-        if xs:
-            return min(xs) - TITLE_EDGE_MARGIN
+        from lib.plan_sheet_edge import of_page, within
+        return within(page), of_page(page).box[2]
     except Exception:
-        pass
-    try:
-        from lib import plan_cells as pc
-        from lib.plan_sheet import display_segments
-        return pc.title_block_edge(display_segments(page), page.width, page.height)
-    except Exception:
-        return None
+        return page, None
 
 
 #: a drawing's title is under its drawing; across, a title this far (pt) counts half as much as down
@@ -547,8 +532,8 @@ def read_plan(page, heater_tags: Iterable[str] = ()) -> Dict[str, Any]:
     """One plumbing plan sheet: its drawings (title, floors, tag counts) and the tags that are under
     none. {"drawings": [{title, levels, marks, tags}], "orphans": Counter, "ignored": Counter,
     "spec": Counter, "words": n}."""
+    page, edge = _own(page)
     words = list(page.directed_word_boxes)
-    edge = _title_edge(page)
     rules: list = []        # the legend rule needs no drawing (_legend_row); the page's drawings are not parsed here
     heaters = {norm_mark(t) for t in heater_tags}
     kin = _family(heater_tags)
@@ -574,8 +559,8 @@ def read_plan(page, heater_tags: Iterable[str] = ()) -> Dict[str, Any]:
 def room_labels(page, word: str) -> Dict[str, int]:
     """{level: how many times `word` (BATHROOM, KITCHEN) is printed in that drawing} on an
     architectural plan, by the drawing's own printed title."""
+    page, edge = _own(page)
     words = list(page.directed_word_boxes)
-    edge = _title_edge(page)
     rules: list = []        # the legend rule needs no drawing (_legend_row); the page's drawings are not parsed here
     tags = _tag_words(words, rules, edge, lambda t: t.strip().upper() == word, legend=True)
     titles = drawing_titles(words, edge, plan_word=False)
@@ -644,8 +629,8 @@ def riser_diagrams(page, marks: Iterable[str]) -> Dict[str, Any]:
     to the tag's left that spans its height, and the title under that column. A sheet of one title needs no telling. On a
     sheet of several, a tag no column holds, or columns that do not pair off with the titles, leave it untold: "told" is
     False and the sheet is not to be used - each fixture is on more than one of its diagrams."""
+    page, edge = _own(page)
     words = list(page.directed_word_boxes)
-    edge = _title_edge(page)
     want = {norm_mark(m) for m in marks}
     tags = _tag_words(words, [], edge, lambda t: norm_mark(t) in want and t.strip().upper() == t.strip(), legend=True)
     ws = [w for w in words if w[5] == "ltr" and (edge is None or (w[1] + w[3]) / 2 <= edge)]

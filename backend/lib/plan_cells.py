@@ -103,56 +103,14 @@ def long_walls(segments: Sequence[Tuple[float, float, float, float]],
     return v, h
 
 
-def title_block_edge(segments: Sequence[Tuple[float, float, float, float]],
-                     page_width: float, page_height: float,
-                     min_height_frac: float = 0.80,
-                     search_from_frac: float = 0.55) -> float:
-    """Where the drawing ends and the title block begins, in display points.
+def title_block_edge(segments: Sequence[Tuple[float, float, float, float]], page_width: float, page_height: float, words: Sequence[tuple] = ()) -> float:
+    """The x the sheet's title block starts at, page_width where it stands along another edge or is not found.
 
-    DERIVED, NOT A FRACTION OF THE SHEET. A fixed 74% cut was clipping real
-    plan content: on M-103.00 the building runs past x=1918 and the four PTAC
-    units on its right-hand exterior wall sat at x~1922, outside the cut, so
-    they were absent from every corner set and could never be found. The
-    symptom looked like a detector failure and was a crop.
-
-    A title block is ruled off by a vertical line running nearly the full
-    height of the sheet. Take the LEFTMOST such line in the right-hand part
-    of the page; that is the boundary the draughtsman drew. With none found,
-    return the page width, which keeps everything rather than inventing an
-    edge — losing drawing is the failure being fixed, and a title block left
-    in costs some irrelevant corners and nothing else.
-    """
-    best = None
-    for x1, y1, x2, y2 in segments:
-        if abs(x2 - x1) >= 1.0:
-            continue
-        if abs(y2 - y1) < min_height_frac * page_height:
-            continue
-        if x1 < search_from_frac * page_width:
-            continue
-        best = x1 if best is None else min(best, x1)
-    return best if best is not None else page_width
-
-
-def drawing_edge(segments: Sequence[Tuple[float, float, float, float]], page_width: float, page_height: float,
-                 min_height_frac: float = 0.80, search_from_frac: float = 0.55) -> float:
-    """`title_block_edge`, for a reader that must not lose a piece of the plan: a column grid line or a match line can be as long as
-    the title block's rule. The rows of a title block start on its rule, and nothing of the plan runs through it; a grid line has the
-    plan on both sides. Without a line like that nothing but the outermost one is cut off."""
-    lines = sorted({round((x1 + x2) / 2, 1) for x1, y1, x2, y2 in segments
-                    if abs(x2 - x1) < 1.0 and abs(y2 - y1) >= min_height_frac * page_height and x1 >= search_from_frac * page_width})
-    if not lines:
-        return page_width
-    flat = [(min(x1, x2), max(x1, x2), (y1 + y2) / 2) for x1, y1, x2, y2 in segments
-            if abs(y2 - y1) < 0.5 and abs(x2 - x1) >= 0.02 * page_width and 0.06 * page_height < (y1 + y2) / 2 < 0.94 * page_height]
-    free = []
-    for x in lines:
-        if sum(a < x - 3.0 and b > x + 3.0 for a, b, _y in flat) >= 2:
-            continue
-        free.append(x)
-        if len({round(y) for a, b, y in flat if abs(a - x) <= 1.5}) >= 2:
-            return x
-    return max(free) if free else page_width
+    Take the sheet's own edge, never a fixed fraction: 0.74 of the width discarded everything right of x=1918 on a 2592 pt sheet, and four PTAC
+    units of the west facade with it. And never the leftmost long line: a wall of a plan that fills its sheet is as long, and everything right
+    of it was lost. The rule is lib.plan_sheet_edge, for every reader; one that has the page asks it there (of_page, within), with its words."""
+    from lib.plan_sheet_edge import area
+    return area(segments, page_width, page_height, words).box[2]
 
 
 def cell_of(px: float, py: float, verticals, horizontals) -> Cell:
@@ -262,7 +220,7 @@ def containing_label(px: float, py: float,
 __all__ = [
     "WALL_MERGE_GAP_IN", "WALL_COLLINEAR_TOL_PT",
     "UNIT_SWEEP_FT", "ROOM_SWEEP_FT",
-    "merge_runs", "long_walls", "title_block_edge", "drawing_edge",
+    "merge_runs", "long_walls", "title_block_edge",
     "cell_of", "bounded", "contains",
     "risky_edge_distance_pt", "unit_of", "containing_label",
 ]

@@ -780,14 +780,13 @@ def count_sheet(page, legends: Sequence[Dict[str, Any]] = (), *, own: bool = Tru
 
     Returns {"rows": [{meaning, src, refused | matches, near, twice, mark}],
              "legend_boxes": [...]}."""
+    from lib.plan_sheet_edge import of_page, within
+    if title_edge is None:
+        title_edge, page = of_page(page).box[2], within(page)
     drawings = page.drawings
     words = list(page.words)
     strk = strokes_from_drawings(drawings)
     own_rows, boxes = (read_legends(page, drawings, words, ocr) if own else ([], []))
-    if title_edge is None:
-        from lib import plan_cells as pc
-        from lib.plan_sheet import display_segments
-        title_edge = pc.title_block_edge(display_segments(page), page.width, page.height)
 
     def keep(s):
         b = s["box"]

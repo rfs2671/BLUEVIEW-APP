@@ -1632,8 +1632,8 @@ def plan_extent(page) -> Optional[Tuple[float, float, float, float]]:
         longs = [(lo, hi) for lo, hi in merged[o] if hi - lo >= 0.5 * top]
         span[o] = (float(np.median([lo for lo, _ in longs])), float(np.median([hi for _, hi in longs])))
     (x0, x1), (y0, y1) = span["h"], span["v"]
-    from lib import plan_cells as pc
-    tb = pc.drawing_edge(PS.display_segments(page), page.width, page.height)      # a long grid line is no edge of the plan
+    from lib.plan_sheet_edge import of_page
+    tb = of_page(page).box[2]                                                     # a long grid line is no edge of the plan
     under = [y for t, x, y, *_r in page.directed_words
              if t.upper() == "FRAMING" and x < tb and y > y0]
     if under:

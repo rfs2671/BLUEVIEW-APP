@@ -21,7 +21,6 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.spatial import cKDTree
 
-from lib import plan_cells as pc
 from lib import plan_registration as reg
 
 log = logging.getLogger(__name__)
@@ -488,12 +487,15 @@ def best_translation(A, B, coarse_pt=None, span_pt=360.0, radius_in=1.0, seed=No
     return tuple(bxy), A[ok], B[jj[ok]], d[ok]
 
 
-def viewport(pts_arr, page_w, segs, page_h):
+def viewport(pts_arr, page, segs=None):
     """The plan viewport: drop the title strip, at the edge the sheet draws
-    (plan_cells.title_block_edge), never a fixed fraction of the page."""
+    (lib.plan_sheet_edge), never a fixed fraction of the page."""
+    from lib.plan_sheet_edge import of_page
     pts_arr = np.asarray(pts_arr, dtype=float).reshape(-1, 2)   # none -> (0, 2)
-    cut = pc.title_block_edge(segs, page_w, page_h)
-    return pts_arr[pts_arr[:, 0] < cut]
+    where = of_page(page, segs)
+    if where.side in (None, "right"):
+        return pts_arr[pts_arr[:, 0] < where.box[2]]
+    return pts_arr[[where.holds(x, y) for x, y in pts_arr.tolist()]]
 
 
 def load_sheet(page) -> dict:
@@ -501,7 +503,7 @@ def load_sheet(page) -> dict:
     display space. `page` is a lib.plan_page.PlanPage."""
     segs = display_segments(page)
     return {"segs": segs, "att": attributed_segments(page),
-            "corners": viewport(corners(segs), page.width, segs, page.height),
+            "corners": viewport(corners(segs), page, segs),
             "words": list(page.words), "page": (page.width, page.height),
             "rotation": page.rotation}
 

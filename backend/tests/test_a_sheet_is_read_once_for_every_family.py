@@ -35,6 +35,7 @@ from PIL import Image  # noqa: E402
 
 from lib import plan_symbols as S  # noqa: E402
 from lib import plan_takeoff as T  # noqa: E402
+from lib.plan_sheet_edge import Area  # noqa: E402
 
 
 def _world(seed):
@@ -93,7 +94,7 @@ class ABlankTileIsNotRead(unittest.TestCase):
             return img
 
     def _sweep(self, page, reader):
-        with patch.object(T, "_read", reader), patch.object(T.pc, "title_block_edge", lambda s, w, h: 300.0):
+        with patch.object(T, "_read", reader), patch("lib.plan_sheet_edge.of_page", lambda page, segs=None: Area((0.0, 0.0, 300.0, page.height), "right", True, "test")):
             return T.sweep(page, [])
 
     def test_only_a_tile_with_ink_is_handed_to_the_engine(self):

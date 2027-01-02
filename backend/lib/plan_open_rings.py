@@ -202,6 +202,8 @@ def _note(sheet, tag: dict, tags: Sequence[dict], paths: Sequence[Sequence[Tuple
 def read(page, symbols: Dict[str, Any], stacks: Sequence[dict], place=None) -> Dict[str, List[dict]]:
     """{"stacks": rows like lib.plan_stacks makes for a round tag, "unread": open rings no tag leads to, "tags_lost": boxed riser tags whose line was not
     followed}. `symbols`: this sheet's stored row of marks; `stacks`: its stored riser rows; `place(x, y)`: the point on the architect's page, or None."""
+    from lib.plan_sheet_edge import within
+    page = within(page)
     sheet = PS.Sheet(page)
     here = lambda x, y: None if place is None else [round(float(v), 2) for v in place(x, y)]
     have = [(s["stack_at"][0], s["stack_at"][1]) for s in stacks if s.get("stack_at")]

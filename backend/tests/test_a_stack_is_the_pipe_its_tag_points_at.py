@@ -194,8 +194,12 @@ class LocateTheStack(unittest.TestCase):
     def test_a_tag_in_the_title_block_is_not_a_tag(self):
         PS = _ps("locate")
         rule = _line((2300.0, 20.0), (2300.0, 1700.0), "0")      # the title block's rule
-        page = _Page(_tag(2400, 100) + [rule])
+        edge = _line((2572.0, 20.0), (2572.0, 1700.0), "0")
+        rows = [_line((2300.0, y), (2572.0, y), "0") for y in (400.0, 900.0, 1300.0)]
+        page = _Page(_tag(2400, 100) + [rule, edge, *rows])
         self.assertEqual(PS.locate(page)["tags"], [])
+        # one long line with nothing of a title block beyond it may be a wall with its tags outside: the tag is kept (lib.plan_sheet_edge)
+        self.assertEqual(len(PS.locate(_Page(_tag(2400, 100) + [rule]))["tags"]), 1)
 
     def test_one_tag_with_two_leaders_is_two_stacks(self):
         PS = _ps("locate")

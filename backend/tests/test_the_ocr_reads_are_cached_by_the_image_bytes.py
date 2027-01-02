@@ -30,6 +30,7 @@ os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
 from PIL import Image  # noqa: E402
 
 from lib import plan_takeoff as T  # noqa: E402
+from lib.plan_sheet_edge import Area  # noqa: E402
 from lib import plan_stacks as PS  # noqa: E402
 from tests.async_fake_mongo import AsyncFakeDB  # noqa: E402
 
@@ -198,7 +199,7 @@ class TheReadsAreCached(unittest.TestCase):
                 return Image.new("RGB", (40, 40), (int(clip[0]) % 250 + 1, int(clip[1]) % 200 + 20, 0))
 
         def sweep():
-            with patch.object(T.pc, "title_block_edge", lambda s, w, h: 600.0):
+            with patch("lib.plan_sheet_edge.of_page", lambda page, segs=None: Area((0.0, 0.0, 600.0, page.height), "right", True, "test")):
                 return T.sweep(Page(), [])
         first = sweep()
         cold_calls = _Engine.calls
