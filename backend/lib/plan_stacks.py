@@ -423,11 +423,10 @@ class Sheet:
     """The plumbing sheet's own drawing, read once: segments with their
     layer, every closed circle (tag candidates), every pipe circle, every
     own-layer stroke as a polyline, every arrowhead - inside the drawing
-    area only (left of the title block's rule, plan_cells.drawing_edge, which no grid line or match line is taken for:
-    the title block's logo is a circle with a line through it)."""
+    area only (without the title block, lib.plan_sheet_edge: its logo is a circle with a line through it)."""
 
     def __init__(self, page):
-        from lib.plan_cells import drawing_edge
+        from lib.plan_sheet_edge import of_page, within
         self.segs: List[Tuple[Tuple[float, float], Tuple[float, float], str]] = []
         self.circles: List[Dict[str, Any]] = []
         self.pipes: List[Dict[str, Any]] = []
@@ -452,9 +451,8 @@ class Sheet:
         #: (bezier circle or a closed regular polygon): the candidates for a
         #: pipe seen end-on on a sheet that has no pipe layer
         self.symbols: List[Dict[str, Any]] = []
-        allsegs = [(it[1][0], it[1][1], it[2][0], it[2][1]) for d in page.drawings
-                   for it in d["items"] if it[0] == "l"]
-        self.edge = drawing_edge(allsegs, page.width, page.height)
+        self.edge = of_page(page).box[2]
+        page = within(page)
         arcs = []
         for pid, d in enumerate(page.drawings):
             layer = d.get("layer") or ""
@@ -1877,6 +1875,8 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
     """{"tags": [...], "pipes": n} for one plumbing sheet: each split-circle
     tag with its leaders and, for each leader, the stack at its end or why
     none. Tag text is NOT read here (read_tags, over the whole set)."""
+    from lib.plan_sheet_edge import within
+    page = within(page)
     sheet = Sheet(page)
     tags = split_circle_tags(sheet)
     pipes = pipe_circles(sheet)
@@ -3163,7 +3163,7 @@ class _DrawingOnly:
     over the whole content stream, 31 s of a Baily sheet's 37 s load), and
     register_offset - the only reader of these sheets before placement -
     reads their corners and nothing else."""
-    words = ()
+    words = directed_word_boxes = ()
 
     def __init__(self, page):
         self._page = page

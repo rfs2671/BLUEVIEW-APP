@@ -101,10 +101,10 @@ def page_lines(rule=True, grid=True, cross=0):
 
 def test_a_long_grid_line_is_no_title_block():
     for cross in (0, 1, 5):
-        assert PC.drawing_edge(page_lines(cross=cross), 1000, 700) == 860
-    assert PC.drawing_edge(page_lines(grid=False), 1000, 700) == 860
-    assert PC.drawing_edge(page_lines(rule=False, cross=5), 1000, 700) == 980
-    assert PC.drawing_edge([], 1000, 700) == 1000
+        assert PC.title_block_edge(page_lines(cross=cross), 1000, 700) == 860
+    assert PC.title_block_edge(page_lines(grid=False), 1000, 700) == 860
+    assert PC.title_block_edge(page_lines(rule=False, cross=5), 1000, 700) == 1000         # the border alone is no title block: nothing is cut
+    assert PC.title_block_edge([], 1000, 700) == 1000
 
 
 def test_a_fill_beyond_a_long_grid_line_is_found(tmp_path):

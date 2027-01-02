@@ -29,6 +29,7 @@ os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
 from PIL import Image  # noqa: E402
 
 from lib import plan_takeoff as T  # noqa: E402
+from lib.plan_sheet_edge import Area  # noqa: E402
 
 
 def _png(v):
@@ -74,7 +75,7 @@ class TheSweepReadsOnOneThreadEngines(unittest.TestCase):
 
     def _sweep(self):
         with patch.dict(sys.modules, {"rapidocr_onnxruntime": self.fake}), \
-                patch.object(T.pc, "title_block_edge", lambda s, w, h: 600.0):
+                patch("lib.plan_sheet_edge.of_page", lambda page, segs=None: Area((0.0, 0.0, 600.0, page.height), "right", True, "test")):
             return T.sweep(_Page(), [])
 
     def test_every_engine_has_one_thread_and_tiles_are_read_at_once(self):
@@ -87,7 +88,7 @@ class TheSweepReadsOnOneThreadEngines(unittest.TestCase):
     def test_the_reads_come_back_in_tile_order_as_a_serial_read_gives_them(self):
         out = self._sweep()
         with patch.dict(sys.modules, {"rapidocr_onnxruntime": self.fake}), \
-                patch.object(T.pc, "title_block_edge", lambda s, w, h: 600.0):
+                patch("lib.plan_sheet_edge.of_page", lambda page, segs=None: Area((0.0, 0.0, 600.0, page.height), "right", True, "test")):
             serial = []
             for x0 in range(0, 600, T.SWEEP_STEP_PT):
                 for y0 in range(0, 300, T.SWEEP_STEP_PT):
@@ -116,7 +117,7 @@ class TheSweepReadsOnOneThreadEngines(unittest.TestCase):
                 return super().__call__(arr)
         self.fake = types.SimpleNamespace(RapidOCR=Counting)
         with patch.dict(sys.modules, {"rapidocr_onnxruntime": self.fake}), \
-                patch.object(T.pc, "title_block_edge", lambda s, w, h: 1400.0):
+                patch("lib.plan_sheet_edge.of_page", lambda page, segs=None: Area((0.0, 0.0, 1400.0, page.height), "right", True, "test")):
             out = T.sweep(Big(), [])
         n = state["rendered"]
         self.assertGreater(n, 60)

@@ -1834,7 +1834,7 @@ def underlay_sheet(page) -> Optional[dict]:
                     segs.append((it[1][0], it[1][1], it[2][0], it[2][1]))
     if not segs:
         return None
-    return {"corners": PS.viewport(PS.corners(segs), page.width, PS.display_segments(page), page.height), "segs": segs}
+    return {"corners": PS.viewport(PS.corners(segs), page), "segs": segs}
 
 
 def dark_ink_points(page) -> np.ndarray:
@@ -1914,8 +1914,8 @@ def read_concrete(page, by_layer: bool = True, of_set: Any = None) -> Dict[str, 
                    unread=[u for u in ink["unread"] if not any(all(abs(u[1][i] - b[i]) <= 3.0 for i in range(4)) for b in notes)])
     skipped += _unread_outlines(ink, mem.get("ppi"), els, skipped)
     skipped += _open_outlines(ink, mem.get("ppi"), els, skipped)
-    from lib import plan_sheet as PS
-    edge = PS.pc.drawing_edge(PS.display_segments(page), page.width, page.height)
+    from lib.plan_sheet_edge import of_page
+    edge = of_page(page).box[2]
     skipped += _texture_left(ink, mem.get("ppi"), edge, els, skipped)
     skipped = _hatched_ends(skipped, mem.get("ppi"))
     # what it is called is one thing, what the drawing proves another: only a proven one is not asked about (lib.plan_column_proof)

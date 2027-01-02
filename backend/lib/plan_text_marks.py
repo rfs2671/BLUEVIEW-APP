@@ -693,8 +693,8 @@ def on_sheet(reads: Any, page: Any, segs: Any, known: Iterable[str] = ()) -> Any
     if not getattr(page, "directed_word_boxes", None):
         return reads
     try:
-        from lib.plan_cells import title_block_edge
-        edge = title_block_edge(segs, page.width, page.height)
+        from lib.plan_sheet_edge import of_page, within
+        edge, page = of_page(page, segs).box[2], within(page, segs)
         out = Reads(with_text(list(reads or []), page, edge, known))
     except Exception:
         logger.warning("the tags a sheet prints as text were not looked at", exc_info=True)

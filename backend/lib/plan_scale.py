@@ -80,7 +80,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_dimensions as pdim
-from lib.plan_cells import title_block_edge
 
 # ── constants ──────────────────────────────────────────────────────────────
 
@@ -966,10 +965,11 @@ def bar_zone(nt: ScaleNote) -> Tuple[float, float, float, float]:
 def read_sheet(page) -> Sheet:
     """Every viewport on a PlanPage, each with its note, its measured
     dimensions, and a verified scale or the reason there is none."""
+    from lib.plan_sheet_edge import of_page, within
+    where = of_page(page, [tuple(r) for r in _segments(page)[0]])
+    every, page = page.directed_word_boxes, within(page)
     S, lay = _segments(page)
-    boxes = page.directed_word_boxes
-    segs_list = [tuple(r) for r in S]
-    right = title_block_edge(segs_list, page.width, page.height) if len(S) else page.width
+    boxes, right = page.directed_word_boxes, where.box[2]
     notes = find_scale_notes(boxes, right_edge=right)
     note_words = frozenset(i for n in notes for i in n.word_ids)
     zones = {id(nt): bar_zone(nt) for nt in notes}
@@ -1039,7 +1039,8 @@ def read_sheet(page) -> Sheet:
     # The title block's SCALE field governs a drawing only on a SINGLE-PLAN sheet: no view prints a note of its
     # own, and ONE unclaimed drawing holds dimensions enough to check it. It must print one scale ("AS NOTED" is
     # none), and that drawing's own dimensions must back it (`verify`).
-    block = [nt for nt in find_scale_notes([b for b in boxes if b[1] >= right - 1.0]) if not nt.nts]
+    block = [nt for nt in find_scale_notes([b for b in every if (b[1] >= right - 1.0 if where.side in (None, "right")
+                                                                else not where.holds((b[1] + b[3]) / 2, (b[2] + b[4]) / 2))]) if not nt.nts]
     block_scales = {round(nt.pt_per_in, 6) for nt in block}
     loose = [k for k in sorted(bb) if k not in claimed and drawing_sized(k)]
     dimensioned = [k for k in loose

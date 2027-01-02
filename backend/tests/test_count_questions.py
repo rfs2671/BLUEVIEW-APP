@@ -39,6 +39,7 @@ from lib import plan_answers  # noqa: E402
 from lib import plan_emit as E  # noqa: E402
 from lib import plan_search as S  # noqa: E402
 from lib import plan_takeoff_export as X  # noqa: E402
+from lib.plan_sheet_edge import Area  # noqa: E402
 from lib import plan_takeoff_plain as PL  # noqa: E402
 from tests import test_plumbing_is_counted_per_drawing_and_cross_checked as P  # noqa: E402
 from tests import test_two_drawing_tracks as T  # noqa: E402
@@ -200,7 +201,7 @@ class TheTextProvesACount(unittest.TestCase):
             words = [w for w in page.directed_word_boxes if w[0] in ("WH-1", "UH-2") and w[1] < 900]
             seen = [(dict(reads_as).get(n, w[0]), (w[1] + w[3]) / 2, (w[2] + w[4]) / 2, tuple(w[1:5])) for n, w in enumerate(words) if n not in unread]
             seen += [(t, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, b) for t, b in more]
-            with patch("lib.plan_cells.title_block_edge", lambda *_a: 900.0):
+            with patch("lib.plan_sheet_edge.of_page", lambda page, segs=None: Area((0.0, 0.0, 900.0, page.height), "right", True, "test")):
                 got = TM.on_sheet(seen, page, [], known)
         finally:
             page.close()

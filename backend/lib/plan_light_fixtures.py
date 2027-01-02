@@ -446,12 +446,11 @@ def count_sheet(page, vocab: Iterable[str], *, title_edge: Optional[float] = Non
     vocab = [v for v in (vocab or []) if norm_tag(v)]
     if not vocab:
         return {"refused": NO_VOCAB, "tags": [], "untagged": [], "counts": {}, "titles": []}
+    if title_edge is None:
+        from lib.plan_sheet_edge import of_page, within
+        title_edge, page = of_page(page).box[2], within(page)
     drawings = page.drawings
     words = list(page.directed_word_boxes)
-    if title_edge is None:
-        from lib import plan_cells as pc
-        from lib.plan_sheet import display_segments
-        title_edge = pc.title_block_edge(display_segments(page), page.width, page.height)
 
     def outside(b):
         cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2

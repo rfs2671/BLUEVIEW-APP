@@ -13,8 +13,8 @@ os.environ.setdefault("DB_NAME", "test")
 
 from PIL import Image  # noqa: E402
 
-from lib import plan_cells as PC  # noqa: E402
 from lib import plan_takeoff as T  # noqa: E402
+from lib.plan_sheet_edge import Area  # noqa: E402
 
 W, H, EDGE = 1000.0, 600.0, 800.0
 WORDS = [("SIGNATURE", 900.0, 100.0), ("PROJECT", 900.0, 200.0), ("DRAWING", 900.0, 300.0)]
@@ -63,7 +63,7 @@ def reader(page, shift=0.0):
 class ARotatedOutlinedSheet(unittest.TestCase):
 
     def run_sweep(self, page, shift=0.0):
-        with patch.object(PC, "title_block_edge", lambda segs, w, h: EDGE), \
+        with patch("lib.plan_sheet_edge.of_page", lambda page, segs=None: Area((0.0, 0.0, EDGE, page.height), "right", True, "test")), \
                 patch.object(T, "ThreadPoolExecutor", reader(page, shift)):
             return T.sweep(page, [])
 
