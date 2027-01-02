@@ -78,7 +78,7 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from lib.plan_isolation import TWICE
+from lib.plan_isolation import TWICE, drawn_twice
 from lib.plan_text import SEVERAL_NUMBERS, looks_like_a_sheet_number, one_trade
 
 COLLECTION = "plan_set_health"
@@ -1053,7 +1053,8 @@ def add_to_model(summary: dict, items: Iterable[dict]) -> dict:
     both = [u for u in unread if u["step"] == TWICE]
     if both:
         unread = [u for u in unread if u["step"] != TWICE]
-        say = lambda t: [f"{_named(u)[:1].upper()}{_named(u)[1:]}: {_why_of(u).rstrip('.')}." for u in both if u["track"] in (None, t.get("track"))]      # noqa: E731
+        said = lambda u: drawn_twice(u.get("floors") or [], then="it is shown twice here")      # noqa: E731
+        say = lambda t: [f"Sheet {u['sheet']}: {said(u)[:1].upper()}{said(u)[1:]}." for u in both if u["track"] in (None, t.get("track"))]      # noqa: E731
         summary = dict(summary, tracks=[dict(t, typical=list(t.get("typical") or []) + say(t)) if say(t) else t for t in summary.get("tracks") or []])
     if not unread:
         return summary

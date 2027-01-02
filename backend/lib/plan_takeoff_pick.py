@@ -151,7 +151,16 @@ def _on_floors(r: P.Item, floors: Sequence[str], beside: Set[Tuple[str, str]] = 
                       minimum_why=(f"{at}: " if at else "") + (r.open_why or r.minimum_why or r.why or P.AT_LEAST_WHY) if least and not unf else "",
                       so_far=so_far,
                       why="" if not unf else f"At least this much on {at}: some walls there are still open" if not so_far else
-                      f"Counted so far on {at}, not settled: " + P._open_reason(r))
+                      _so_far_said(r, qty, at))
+
+
+def _so_far_said(r: P.Item, qty: float, at: str) -> str:
+    """Why a number of the picked floors is not settled. Two drawings of a floor on one sheet: the reason names its floor itself, and its end ("counted
+    twice") has to fit on the screen, so it starts as the building's own does."""
+    why = P._open_reason(r)
+    if not why.startswith("Two drawings of "):
+        return f"Counted so far on {at}, not settled: {why}"
+    return f"{P._fmt(qty)} {'' if r.unit == 'each' else r.unit + ' '}counted so far, not settled: {why}"
 
 
 def _item_of(r: P.Item) -> str:

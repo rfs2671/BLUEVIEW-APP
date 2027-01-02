@@ -36,12 +36,12 @@ FATAL = (PlanFileUnavailable, MemoryError)
 TWICE = "again"
 
 
-def drawn_twice(floors: Sequence[str], on: str = "this sheet") -> str:
-    """"two drawings of the 1st floor are on this sheet. If they show the same part, some of these are counted twice": they may be one drawing and its
-    repeat, or two halves of the floor."""
+def drawn_twice(floors: Sequence[str], on: str = "this sheet", then: str = "some of these are counted twice") -> str:
+    """"two drawings of the 1st floor are on this sheet, and if they show the same part, some of these are counted twice": they may be one drawing
+    and its repeat, or two halves of the floor. One sentence: the screen shows the first one of a reason (takeoffPick.js, rowWhy)."""
     from lib.plan_floor_order import nth, words
     of = f"the {nth(floors[0])}" if len(floors) == 1 else f"each of {words(floors)}" if floors else "the floor"
-    return f"two drawings of {of} are on {on}. If they show the same part, some of these are counted twice"
+    return f"two drawings of {of} are on {on}, and if they show the same part, {then}"
 
 
 def sheet_name(page: Dict[str, Any]) -> str:

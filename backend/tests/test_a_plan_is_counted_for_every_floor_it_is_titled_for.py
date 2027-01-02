@@ -259,11 +259,11 @@ def test_the_name_in_the_title_block_and_a_line_in_the_notes_are_no_captions():
 
 
 @pytest.mark.parametrize("first,second,twice", [
-    *((("1ST FLOOR PLAN", t, True)) for t in ("CONSTRUCTION PLAN", "PARTITION PLAN", "LEVEL 1 PLAN", "R.C.P.", "1ST FLOOR PLAN WITH LEGEND", "1ST FLOOR NOTES AND PLAN", "PLAN - NORTH WING", "APARTMENT 1A PLAN", "FURNITURE PLAN", "GROUND FLOOR PLAN")),
+    *((("1ST FLOOR PLAN", t, True)) for t in ("CONSTRUCTION PLAN", "PARTITION PLAN", "LEVEL 1 PLAN", "R.C.P.", "1ST FLOOR PLAN WITH LEGEND", "1ST FLOOR NOTES AND PLAN", "PLAN - NORTH WING", "APARTMENT 1A PLAN", "AREA A PLAN", "PLAN - NORTH AREA", "FURNITURE PLAN", "GROUND FLOOR PLAN")),
     ("CONSTRUCTION PLAN", "REFLECTED CEILING PLAN", True), ("PROPOSED PLAN", "EXISTING PLAN", True),
     *((("1ST FLOOR PLAN", t, False)) for t in ("KEY PLAN", "SITE PLAN", "PLOT PLAN", "ROOF PLAN", "CELLAR FLOOR PLAN", "2ND FLOOR PLAN", "LEVEL 2 PLAN", "ENLARGED BATHROOM PLAN", "TYPICAL BATHROOM PLAN", "STAIR A PLAN", "ELEVATOR PIT PLAN",
                                                "1ST FLOOR STAIR DETAIL", "PARTITION TYPES", "FLOOR FINISH SCHEDULE", "WALL SECTION AT 1ST FLOOR", "ZONING LOT PLAN", "TYPICAL KITCHEN LAYOUT", "STREET TREE PLAN", "MEZZANINE PLAN",
-                                               "1ST FLOOR MEZZANINE PLAN", "1ST FLOOR PLAN LEGEND", "GENERAL NOTES"))])
+                                               "1ST FLOOR MEZZANINE PLAN", "1ST FLOOR PLAN LEGEND", "GENERAL NOTES", "AREA PLAN"))])
 def test_on_a_sheet_of_one_floor_a_plan_of_it_need_not_name_it(first, second, twice):
     assert read_page("1ST FLOOR PLAN", drawn(first, second)) == ([["1"]] if twice else [])
 
@@ -343,7 +343,7 @@ def test_the_lines_of_such_a_sheet_keep_their_number_and_say_why_they_are_open()
              a_line("Doors & windows", "D2", 4, "A-102.00"), a_line("Doors & windows", "D2", 4, "A-102.00", level="2ND FLOOR PLAN"),
              a_line("Equipment", "EF-1", 2, "A-101.00, M-101.00"), a_line("Equipment", "EF-1", 2, "A-101.00, M-101.00", level="1ST FLOOR PLAN")]
     item = lambda sheet: {"kind": H.SHEET_NOT_READ, "sheet": sheet, "track": "filed", "subject": f"{I.TWICE} SET.pdf p1", "detail": f"{sheet}: {I.drawn_twice(['1'])}", "floors": ["1"]}      # noqa: E731
-    say = "Two drawings of the 1st floor are on this sheet. If they show the same part, some of these are counted twice"
+    say = "Two drawings of the 1st floor are on this sheet, and if they show the same part, some of these are counted twice"
     rows = lambda *sheets: {r.what.split(" ")[0]: r for r in P.plain(E.Takeoff(lines, [], not_read=H.unread_list([item(s) for s in sheets]))).rows}      # noqa: E731
     before, a, m = rows(), rows("A-101.00"), rows("M-101.00")
     assert all(r.checked for r in before.values()) and len(before) == 3, before
@@ -359,7 +359,7 @@ def test_the_lines_of_such_a_sheet_keep_their_number_and_say_why_they_are_open()
     assert P.floor_cells(got, ["1", "2"]) == ["1 so far, not settled", 4, P.NOT_COUNTED_CELL] and got.why.startswith(none.why) and say in got.why
     both = P.plain(E.Takeoff(lines, [], not_read=H.unread_list([item("A-101.00"), dict(item("A-102.00"), subject=f"{I.TWICE} SET.pdf p2", floors=["2"])]))).rows
     d1 = next(r for r in both if r.what.startswith("D1"))
-    assert "Two drawings of each of floors 1 and 2 are on these sheets. If they show the same part, some" in d1.checked_text and "(sheets A-101.00 and A-102.00)" in d1.checked_text and d1.qty == 5
+    assert "Two drawings of each of floors 1 and 2 are on these sheets, and if they show the same part, some" in d1.checked_text and "(sheets A-101.00 and A-102.00)" in d1.checked_text and d1.qty == 5
 
 
 @pytest.mark.parametrize("marks", [("WH-1", "WH-2"), ("WH-1", "WH-2", "WH-3")])
@@ -410,8 +410,8 @@ def test_the_3d_says_that_a_floor_stands_in_it_with_both_drawings():
     item = {"kind": H.SHEET_NOT_READ, "sheet": "A-101.00", "track": "filed", "subject": f"{I.TWICE} SET.pdf p1", "detail": f"A-101.00: {I.drawn_twice(['1'])}", "floors": ["1"]}
     was = {"status": "ready", "reason": None, "tracks": [{"track": "filed", "refused": [], "typical": ["Floors 5, 6 share one plan."]}, {"track": "post_co", "refused": []}]}
     got = H.add_to_model(was, [item])
-    assert got["tracks"][0] == {"track": "filed", "refused": [], "typical": ["Floors 5, 6 share one plan.", "Sheet A-101.00: Two drawings of the 1st floor are on this sheet. "
-                                                                             "If they show the same part, some of these are counted twice."]}
+    assert got["tracks"][0] == {"track": "filed", "refused": [], "typical": ["Floors 5, 6 share one plan.", "Sheet A-101.00: Two drawings of the 1st floor are on this sheet, "
+                                                                             "and if they show the same part, it is shown twice here."]}
     assert got["tracks"][1] == was["tracks"][1] and "not_read" not in got and was["tracks"][0]["typical"] == ["Floors 5, 6 share one plan."]
     unread = dict(item, sheet="A-102.00", subject="walls SET.pdf p2", detail="A-102.00: its walls could not be read")
     both = H.add_to_model(was, [item, unread])
@@ -517,6 +517,8 @@ def test_no_way_out_of_the_app_calls_such_a_number_at_least():
     for floors in ((), ("1",), ("1", "2")):
         for r in K.view(K.pick(src, floors=floors))["rows"]:
             assert r["so_far"] and not r["at_least"] and not r["checked"] and "wo drawings of the 1st floor" in r["why"] and "at least" not in r["why"].lower(), r
+            # (the screen takes the start away and shows 160 letters of the rest: takeoffPick.js, rowWhy)
+            assert re.fullmatch(r"Not finished\. \d+ counted so far, not settled: Two drawings of .{1,120} counted twice \(sheet A-101\.00\)", r["why"]), r["why"]
     other = K.view(K.pick(src, floors=("2",)))["rows"]
     assert [(r["qty"], r["checked"], r.get("so_far")) for r in other] == [(2, True, None)]        # (the floor that is drawn once is settled)
     page = re.sub(r"<[^>]+>", " ", P.html(src.plain))
