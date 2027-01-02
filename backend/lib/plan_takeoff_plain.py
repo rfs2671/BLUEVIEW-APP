@@ -2406,7 +2406,7 @@ BY_FLOOR_INTRO = ("The same numbers, split by floor. The last column is the whol
 
 def by_floor_intro(rows: Sequence["Item"]) -> str:
     """... with the word for a floor whose walls a person said are missing or wrong, where there is one."""
-    return BY_FLOOR_INTRO + (" \"So far, not settled\" means a person said walls are missing or wrong there, or the floor is drawn twice: the number can still go up or down."
+    return BY_FLOOR_INTRO + (" \"So far, not settled\" means a person said walls are missing or wrong there, or two drawings of the floor are on one sheet: the number can still go up or down."
                              if any(r.so_far for r in rows) else "")
 
 

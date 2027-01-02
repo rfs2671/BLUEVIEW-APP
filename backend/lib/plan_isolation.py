@@ -37,10 +37,11 @@ TWICE = "again"
 
 
 def drawn_twice(floors: Sequence[str], on: str = "this sheet") -> str:
-    """"part of the 1st floor is drawn twice on this sheet, so some of these may be counted twice\""""
+    """"two drawings of the 1st floor are on this sheet. If they show the same part, some of these are counted twice": they may be one drawing and its
+    repeat, or two halves of the floor."""
     from lib.plan_floor_order import nth, words
-    of = f"the {nth(floors[0])}" if len(floors) == 1 else words(floors) or "the floor"
-    return f"part of {of} is drawn twice on {on}, so some of these may be counted twice"
+    of = f"the {nth(floors[0])}" if len(floors) == 1 else f"each of {words(floors)}" if floors else "the floor"
+    return f"two drawings of {of} are on {on}. If they show the same part, some of these are counted twice"
 
 
 def sheet_name(page: Dict[str, Any]) -> str:

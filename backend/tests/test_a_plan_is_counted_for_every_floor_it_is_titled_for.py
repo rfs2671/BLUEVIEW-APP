@@ -38,8 +38,8 @@ class Pg(gen.FakePage):
         pass
 
 
-def drawn(*captions, wide=630, high=405):
-    """a sheet with one outlined plan for each caption, side by side, its caption and its scale under it"""
+def drawn(*captions, wide=630, high=405, no_scale=()):
+    """a sheet with one outlined plan for each caption, side by side, its caption and its scale under it (`no_scale`: those that print none)"""
     pg = Pg()
     gen.title_block(pg)
     for i, text in enumerate(captions):
@@ -50,11 +50,16 @@ def drawn(*captions, wide=630, high=405):
             for d in (0, 4):
                 pg.line("A-WALL", (x + k * wide + d, y + 6), (x + k * wide + d, y + high - 6))
         pg.words(text, x + 60, y + high + 45)
-        pg.words("SCALE: 1/8\" = 1'-0\"", x + 60, y + high + 60)
+        if i not in no_scale:
+            pg.words("SCALE: 1/8\" = 1'-0\"", x + 60, y + high + 60)
+    boxed(pg)
+    return pg
+
+
+def boxed(pg):
     for d in pg.drawings:
         xs, ys = zip(*(p for it in d["items"] for p in it[1:]))
         d["rect"] = (min(xs), min(ys), max(xs), max(ys))
-    return pg
 
 
 def row(number, title, k):
@@ -228,6 +233,41 @@ def test_two_drawings_of_a_floor_that_nobody_can_choose_between_keep_their_count
     assert held(got) == [("A-103.00", ["3"])] and as_it_is(got)
 
 
+def read_page(title, page):
+    alone, paired, _ = GP.resolve_arch_only(D.pair_plan_sheets([row("A-101.00", title, 1)]), GP.masked(lambda _p: page))
+    return [f for _p, f, _on in paired["drawn_twice"]]
+
+
+@pytest.mark.parametrize("no_scale", [(1,), (0,), (0, 1)])
+@pytest.mark.parametrize("second", ["1ST FLOOR REFLECTED CEILING PLAN", "REFLECTED CEILING PLAN", "1ST FLOOR PLAN", "PARTITION PLAN", "R.C.P."])
+def test_a_second_drawing_is_seen_by_its_caption_when_no_scale_is_printed_under_it(no_scale, second):
+    assert read_page("1ST FLOOR PLAN", drawn("1ST FLOOR PLAN", second, no_scale=no_scale)) == [["1"]]
+
+
+@pytest.mark.parametrize("line", ["SEE 1ST FLOOR PLAN FOR DIMENSIONS", "1ST FLOOR PLAN NOTES", "KEY PLAN", "TYPICAL BATHROOM PLAN", "2ND FLOOR PLAN", "ALL WORK ON THE 1ST FLOOR PLAN SHALL BE VERIFIED"])
+def test_a_line_that_is_no_caption_of_the_floor_holds_nothing(line):
+    assert not read_page("1ST FLOOR PLAN", drawn("1ST FLOOR PLAN", line, no_scale=(1,)))
+
+
+def test_the_name_in_the_title_block_and_a_line_in_the_notes_are_no_captions():
+    """one plan with its caption; the sheet's own name stands under it again and in the notes, and no second drawing is there"""
+    for scale in ((), (0,)):
+        pg = drawn("1ST FLOOR PLAN", no_scale=scale)
+        for x, y in ((210, 1040), (1300, 900), (1300, 400)):
+            pg.words("1ST FLOOR PLAN", x, y)
+        assert not read_page("1ST FLOOR PLAN", pg)
+
+
+@pytest.mark.parametrize("first,second,twice", [
+    *((("1ST FLOOR PLAN", t, True)) for t in ("CONSTRUCTION PLAN", "PARTITION PLAN", "LEVEL 1 PLAN", "R.C.P.", "1ST FLOOR PLAN WITH LEGEND", "1ST FLOOR NOTES AND PLAN", "PLAN - NORTH WING", "APARTMENT 1A PLAN", "FURNITURE PLAN", "GROUND FLOOR PLAN")),
+    ("CONSTRUCTION PLAN", "REFLECTED CEILING PLAN", True), ("PROPOSED PLAN", "EXISTING PLAN", True),
+    *((("1ST FLOOR PLAN", t, False)) for t in ("KEY PLAN", "SITE PLAN", "PLOT PLAN", "ROOF PLAN", "CELLAR FLOOR PLAN", "2ND FLOOR PLAN", "LEVEL 2 PLAN", "ENLARGED BATHROOM PLAN", "TYPICAL BATHROOM PLAN", "STAIR A PLAN", "ELEVATOR PIT PLAN",
+                                               "1ST FLOOR STAIR DETAIL", "PARTITION TYPES", "FLOOR FINISH SCHEDULE", "WALL SECTION AT 1ST FLOOR", "ZONING LOT PLAN", "TYPICAL KITCHEN LAYOUT", "STREET TREE PLAN", "MEZZANINE PLAN",
+                                               "1ST FLOOR MEZZANINE PLAN", "1ST FLOOR PLAN LEGEND", "GENERAL NOTES"))])
+def test_on_a_sheet_of_one_floor_a_plan_of_it_need_not_name_it(first, second, twice):
+    assert read_page("1ST FLOOR PLAN", drawn(first, second)) == ([["1"]] if twice else [])
+
+
 def test_the_walls_of_a_sheet_that_is_no_floors_plan_are_held_too():
     """(titled OPTION A, it is not used as the floor's plan, and its walls are read all the same)"""
     got = read(*FIRST, ("A-103.00", "3RD FLOOR PLAN - OPTION A", ["3RD FLOOR PLAN - OPTION A", "3RD FLOOR PLAN - OPTION B"]))
@@ -303,7 +343,7 @@ def test_the_lines_of_such_a_sheet_keep_their_number_and_say_why_they_are_open()
              a_line("Doors & windows", "D2", 4, "A-102.00"), a_line("Doors & windows", "D2", 4, "A-102.00", level="2ND FLOOR PLAN"),
              a_line("Equipment", "EF-1", 2, "A-101.00, M-101.00"), a_line("Equipment", "EF-1", 2, "A-101.00, M-101.00", level="1ST FLOOR PLAN")]
     item = lambda sheet: {"kind": H.SHEET_NOT_READ, "sheet": sheet, "track": "filed", "subject": f"{I.TWICE} SET.pdf p1", "detail": f"{sheet}: {I.drawn_twice(['1'])}", "floors": ["1"]}      # noqa: E731
-    say = "Part of the 1st floor is drawn twice on this sheet, so some of these may be counted twice"
+    say = "Two drawings of the 1st floor are on this sheet. If they show the same part, some of these are counted twice"
     rows = lambda *sheets: {r.what.split(" ")[0]: r for r in P.plain(E.Takeoff(lines, [], not_read=H.unread_list([item(s) for s in sheets]))).rows}      # noqa: E731
     before, a, m = rows(), rows("A-101.00"), rows("M-101.00")
     assert all(r.checked for r in before.values()) and len(before) == 3, before
@@ -319,7 +359,65 @@ def test_the_lines_of_such_a_sheet_keep_their_number_and_say_why_they_are_open()
     assert P.floor_cells(got, ["1", "2"]) == ["1 so far, not settled", 4, P.NOT_COUNTED_CELL] and got.why.startswith(none.why) and say in got.why
     both = P.plain(E.Takeoff(lines, [], not_read=H.unread_list([item("A-101.00"), dict(item("A-102.00"), subject=f"{I.TWICE} SET.pdf p2", floors=["2"])]))).rows
     d1 = next(r for r in both if r.what.startswith("D1"))
-    assert "Part of floors 1 and 2 is drawn twice on these sheets" in d1.checked_text and "(sheets A-101.00 and A-102.00)" in d1.checked_text and d1.qty == 5
+    assert "Two drawings of each of floors 1 and 2 are on these sheets. If they show the same part, some" in d1.checked_text and "(sheets A-101.00 and A-102.00)" in d1.checked_text and d1.qty == 5
+
+
+@pytest.mark.parametrize("marks", [("WH-1", "WH-2"), ("WH-1", "WH-2", "WH-3")])
+def test_a_mark_that_is_not_settled_is_not_settled_in_whatever_order_it_is_asked_about(marks):
+    """(the marks of a question are gone through one by one: after an ordinary one, a mark drawn twice got the take-off's number as well)"""
+    from lib import plan_chat_counts as cc
+    from lib.plan_floor_once import DRAWN_TWICE
+    from tests import test_count_questions as Q, test_two_drawing_tracks as T
+
+    def named(x, mark):
+        return {k: named(v, mark) for k, v in x.items()} if isinstance(x, dict) else [named(v, mark) for v in x] if isinstance(x, list) else x.replace("WH-1", mark) if isinstance(x, str) else x
+
+    for twice in marks:
+        rows = Q.rows_of("filed", "100", [(200 + 300 * n, y) for n in range(len(marks)) for y in (200, 500)])
+        mine = [k for k, r in enumerate(rows) if r.get("label")]
+        assert len(mine) == 2 * len(marks)
+        for n, k in enumerate(mine):
+            rows[k] = named(rows[k], marks[n // 2])
+            rows[k]["payload"].update({"tag_printed": True, **({DRAWN_TWICE: I.drawn_twice(["1"], "sheet M-100.00")} if marks[n // 2] == twice else {})})
+        rows = T._numbered(rows)
+        pages = sorted({r["page_id"] for r in rows})
+        recs = [*rows, Q.census("family", pages, len(rows), "filed", family=Q.FAM, tags=list(marks), qty={m: "7" for m in marks}), Q.census("refusals", pages, 0, "filed")]
+        for subject in ("wall heaters", " and ".join(marks), " and ".join(marks[::-1])):
+            assert [r["mark"] for r in cc.not_settled(recs, subject)] == [twice]
+            others = [r["mark"] for r in [*cc.settled(recs, None, {}, subject), *cc.at_least(recs, subject), *cc.also_printed(recs, subject)]]
+            assert sorted(others) == sorted(set(marks) - {twice}), (subject, twice, others)
+
+
+def test_a_mark_that_is_not_settled_in_one_schedule_is_not_called_at_least_from_another(monkeypatch):
+    from lib import plan_chat_counts as cc
+    from tests import test_the_assistant_says_the_takeoffs_count as A
+    assert [r["mark"] for r in cc.at_least(A.lowest(), "WH-1")] == ["WH-1"]
+    monkeypatch.setattr(cc, "not_settled", lambda _rows, _subject: [{"mark": "WH-1"}])
+    assert not cc.at_least(A.lowest(), "WH-1")
+
+
+def test_a_long_caption_is_read_at_once():
+    """(a caption of many apartments and one unknown word was tried in every way it can be cut into words: no end in sight at eight of them)"""
+    import time
+    named = "PLAN OF " + " ".join(f"APT {n} UNIT" for n in range(30))
+    start = time.monotonic()
+    assert R.drawn_again(["1"], [], ["1ST FLOOR PLAN", named])[0] == ["1"] and not R.drawn_again(["1"], [], ["1ST FLOOR PLAN", named + " ZEBRA"])[0]
+    assert time.monotonic() - start < 2
+
+
+def test_the_3d_says_that_a_floor_stands_in_it_with_both_drawings():
+    """(it drew 16 doors for 8, and its list of what is missing named the sheet as one that is not shown, or said nothing)"""
+    item = {"kind": H.SHEET_NOT_READ, "sheet": "A-101.00", "track": "filed", "subject": f"{I.TWICE} SET.pdf p1", "detail": f"A-101.00: {I.drawn_twice(['1'])}", "floors": ["1"]}
+    was = {"status": "ready", "reason": None, "tracks": [{"track": "filed", "refused": [], "typical": ["Floors 5, 6 share one plan."]}, {"track": "post_co", "refused": []}]}
+    got = H.add_to_model(was, [item])
+    assert got["tracks"][0] == {"track": "filed", "refused": [], "typical": ["Floors 5, 6 share one plan.", "Sheet A-101.00: Two drawings of the 1st floor are on this sheet. "
+                                                                             "If they show the same part, some of these are counted twice."]}
+    assert got["tracks"][1] == was["tracks"][1] and "not_read" not in got and was["tracks"][0]["typical"] == ["Floors 5, 6 share one plan."]
+    unread = dict(item, sheet="A-102.00", subject="walls SET.pdf p2", detail="A-102.00: its walls could not be read")
+    both = H.add_to_model(was, [item, unread])
+    assert len(both["tracks"][0]["typical"]) == 2 and [r["what"] for r in both["tracks"][0]["refused"]] == ["A-102.00"] == [r["what"] for r in both["not_read"]]
+    none = {"status": "not_ready", "reason": "no plans", "tracks": []}
+    assert H.add_to_model(none, [item]) == none
 
 
 def test_every_floor_of_such_a_sheet_is_held():
@@ -330,7 +428,7 @@ def test_every_floor_of_such_a_sheet_is_held():
     failure = {"sheet": "A-101.00", "file_name": "SET.pdf", "page_number": 9, "step": I.TWICE, "floors": ["1"], "on": ["1", "2"], "why": f"A-101.00: {I.drawn_twice(['1'])}"}
     rows = {r.what.split(" ")[0]: r for r in P.plain(E.Takeoff(lines, [], not_read=H.unread_list(H.sheets_not_read({"filed": {"sheet_failures": [failure]}})))).rows}
     assert P.floor_cells(rows["D1"], ["1", "2", "3"])[:3] == ["3 so far, not settled", "2 so far, not settled", 4]
-    assert not rows["D2"].checked and rows["D2"].qty == 2 and "Part of the 1st floor is drawn twice on this sheet" in rows["D2"].checked_text
+    assert not rows["D2"].checked and rows["D2"].qty == 2 and "Two drawings of the 1st floor are on this sheet" in rows["D2"].checked_text
 
 
 def test_the_first_page_the_details_and_the_assistant_say_the_same_of_every_line_of_such_a_sheet(monkeypatch):
@@ -368,7 +466,7 @@ def test_the_first_page_the_details_and_the_assistant_say_the_same_of_every_line
     assert "not settled" not in shown and "no settled number" not in shown and chat.sent("There are 6 WH-1.")[1] == "grounded"
 
     item, page, lines, chat, shown = three([(sheet, ["1"], ["1", "2"])])
-    say = "art of the 1st floor is drawn twice on"
+    say = "wo drawings of the 1st floor are on"
     assert not item.checked and item.qty == 6 and say in item.checked_text and page == {"1": "3 so far, not settled", "2": "2 so far, not settled", "roof": 1}
     of = lambda words: [ln for ln in lines if words in str(ln).upper()]      # noqa: E731
     for its in (of("FIRST FLOOR"), of("SECOND FLOOR"), of("'BUILDING'")):
@@ -389,13 +487,13 @@ def test_a_total_is_held_as_its_own_lines_are():
                    not_read=H.unread_list(H.sheets_not_read({"filed": {"sheet_failures": [{"sheet": "A-101.00", "file_name": "SET.pdf", "page_number": 9, "step": I.TWICE, "floors": ["1"], "why": I.drawn_twice(["1"])}]}})))
     ws = openpyxl.load_workbook(io.BytesIO(E.write(tk)))[E.details(E.TOTALS_SHEET)]
     said = {r[1]: str(r) for r in ws.iter_rows(min_row=5, values_only=True)}
-    assert "not settled" in said["P1"] and "drawn twice" in said["P1"] and "not settled" not in said["P2"]
+    assert "not settled" in said["P1"] and "wo drawings of the 1st floor" in said["P1"] and "not settled" not in said["P2"]
 
 
 def test_the_pass_writes_the_sheet_and_its_floors_for_the_takeoff():
     item = H.sheets_not_read({"filed": {"sheet_failures": [{"sheet": "A-101.00", "file_name": "SET.pdf", "page_number": 9, "step": I.TWICE, "floors": ["1"], "why": f"A-101.00: {I.drawn_twice(['1'])}"}]}})
     assert H.unread_list(item)[0]["floors"] == ["1"] and H.unread_list(item)[0]["step"] == I.TWICE
-    assert [I.drawn_twice(f).split(" is ")[0] for f in (["3"], ["3", "4"], ["roof"])] == ["part of the 3rd floor", "part of floors 3 and 4", "part of the roof"]
+    assert [I.drawn_twice(f).split(" are ")[0] for f in (["3"], ["3", "4"], ["roof"])] == ["two drawings of the 3rd floor", "two drawings of each of floors 3 and 4", "two drawings of the roof"]
 
 
 # ── what a person is given of such a line, wherever he reads it ─────────────
@@ -418,18 +516,18 @@ def test_no_way_out_of_the_app_calls_such_a_number_at_least():
     assert [(r.qty, r.minimum, r.checked) for r in src.plain.rows] == [(5, False, False)]
     for floors in ((), ("1",), ("1", "2")):
         for r in K.view(K.pick(src, floors=floors))["rows"]:
-            assert r["so_far"] and not r["at_least"] and not r["checked"] and "drawn twice" in r["why"] and "at least" not in r["why"].lower(), r
+            assert r["so_far"] and not r["at_least"] and not r["checked"] and "wo drawings of the 1st floor" in r["why"] and "at least" not in r["why"].lower(), r
     other = K.view(K.pick(src, floors=("2",)))["rows"]
     assert [(r["qty"], r["checked"], r.get("so_far")) for r in other] == [(2, True, None)]        # (the floor that is drawn once is settled)
     page = re.sub(r"<[^>]+>", " ", P.html(src.plain))
     legend = [m.start() for m in re.finditer(r"(?i)at least", page) if "that there may be more on it" not in page[m.start():m.start() + 60]]
-    assert not legend and "counted so far, not settled" in page and "drawn twice" in page
+    assert not legend and "counted so far, not settled" in page and "wo drawings of the 1st floor" in page
     for ws in openpyxl.load_workbook(io.BytesIO(E.write(tk))):
         for cells in ws.iter_rows(values_only=True):
             said = " | ".join(str(c) for c in cells if c is not None)
             assert "at least" not in said.lower() or "that there may be more on it" in said, (ws.title, said)
             if ws.title.startswith("Details") and " D1 " in f" {said} " and "1ST FLOOR" in said:
-                assert "not settled" in said and "drawn twice" in said, (ws.title, said)
+                assert "not settled" in said and "wo drawings of the 1st floor" in said, (ws.title, said)
 
 
 def test_the_assistant_gives_no_number_that_may_be_counted_twice():
@@ -442,7 +540,7 @@ def test_the_assistant_gives_no_number_that_may_be_counted_twice():
             r["payload"][FO.DRAWN_TWICE] = I.drawn_twice(["1"])
     c = A.Chat(rows)
     shown = c.ask("WH-1")
-    assert "no settled number, because" in shown and "drawn twice" in shown and "at least" not in shown.split("WH-1: no settled number")[1].split("\n")[0]
+    assert "no settled number, because" in shown and "wo drawings of the 1st floor" in shown and "at least" not in shown.split("WH-1: no settled number")[1].split("\n")[0]
     for text in ("WH-1: at least 5.", "There are 5 WH-1.", A.BOTH):
         assert c.sent(text)[1] != "grounded", text
     assert all(FO.DRAWN_TWICE not in r.get("payload", {}) for r in FO.as_counted(rows))

@@ -813,11 +813,13 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
         vps: List[Any] = []
         try:
             pg = pg if pg is not None else open_page(p)
-            captions = [n.title for n in ps.find_scale_notes(list(getattr(pg, "directed_word_boxes", None) or []))]
-            if sum(map(bool, captions)) < 2:
+            boxes = list(getattr(pg, "directed_word_boxes", None) or [])
+            captions = [n.title for n in ps.find_scale_notes(boxes)]
+            if sum(map(bool, captions)) < 2 and sum(roles.a_plan_caption(ln["text"]) for ln in ps.text_lines(boxes)) < 2:
                 return [], []
-            vps = list(ps.read_sheet(pg).viewports)
-            floors, more = roles.drawn_again([str(f) for f in floors_of(p) or []], vps, captions)
+            sheet = ps.read_sheet(pg)
+            vps = list(sheet.viewports)
+            floors, more = roles.drawn_again([str(f) for f in floors_of(p) or []], vps, captions, ps.captions_without_scale(pg, sheet, roles.a_plan_caption))
         except Exception as e:                      # the step that reads the sheet says what is wrong with it
             log.info("the drawings of %s were not looked at: %r", p.get("sheet_number"), e)
             return [], []

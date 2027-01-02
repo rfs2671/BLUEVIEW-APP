@@ -1047,8 +1047,14 @@ def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
 
 
 def add_to_model(summary: dict, items: Iterable[dict]) -> dict:
-    """The 3D model's answer, naming every sheet not read: on its track, or in the reason when no model is shown."""
+    """The 3D model's answer, naming every sheet not read: on its track, or in the reason when no model is shown. A floor with two drawings on one sheet is
+    in the model with both, and is said where a model says what it does with its floors (`typical`)."""
     unread = grouped(unread_list(items))
+    both = [u for u in unread if u["step"] == TWICE]
+    if both:
+        unread = [u for u in unread if u["step"] != TWICE]
+        say = lambda t: [f"{_named(u)[:1].upper()}{_named(u)[1:]}: {_why_of(u).rstrip('.')}." for u in both if u["track"] in (None, t.get("track"))]      # noqa: E731
+        summary = dict(summary, tracks=[dict(t, typical=list(t.get("typical") or []) + say(t)) if say(t) else t for t in summary.get("tracks") or []])
     if not unread:
         return summary
     out = dict(summary, not_read=[{"what": _what(u), "why": u["why"]} for u in unread])

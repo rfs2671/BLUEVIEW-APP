@@ -112,9 +112,9 @@ def settled(rows: Sequence[Dict[str, Any]], model: Optional[Dict[str, Any]], ans
     mine = nq.equipment_items(rows, {})
     here = {(i["track"], i["item"], i["mark"]) for i in mine}
     items = [i for i in model["items"] if i["source"] == nq.EQUIPMENT and (i["track"], i["item"], i["mark"]) in here] if model else mine
-    out, done = [], {r["mark"] for r in not_settled(rows, subject)}
+    out, open_marks = [], {r["mark"] for r in not_settled(rows, subject)}
     for it in _asked(items, subject):
-        if it["mark"] in done:
+        if it["mark"] in open_marks:
             continue
         whose = f" ({it['set_label']})" if sum(i["mark"] == it["mark"] for i in items) > 1 else ""       # two sets or two schedules: each named
         head = X.Line(it["trade"], it["item"], it["mark"], X.BUILDING, "", None, "ea", it["set_label"], "", "", "", "", it["base"])
@@ -136,9 +136,9 @@ def at_least(rows: Sequence[Dict[str, Any]], subject: str) -> List[Dict[str, Any
     from lib import plan_search as S
     from lib import plan_takeoff_export as X
     book = S.glyph_books(rows).totals
-    out = []
+    out, open_marks = [], {r["mark"] for r in not_settled(rows, subject)}            # (a mark of two schedules: not settled in one is not settled)
     for name, fam in sorted(book.families.items()) if book is not None else ():
-        for it in _asked([{"mark": t} for t in map(str, fam.tags) if t in doubt(book, fam)[1]], subject):
+        for it in _asked([{"mark": t} for t in map(str, fam.tags) if t in doubt(book, fam)[1] and t not in open_marks], subject):
             t = it["mark"]
             n, why = S._building_count(book, fam, [t]), X._mech_minimum_check(fam, t)
             says = [f"{t}: {why.replace('at least this many', f'at least {n}', 1)}."] if n else []
